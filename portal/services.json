@@ -1,0 +1,14 @@
+[
+  {
+    "name": "OpenWebUI",
+    "description": "Main chat UI connected to LiteLLM and web search.",
+    "url": "http://{host}:3000",
+    "group": "AI"
+  },
+  {
+    "name": "SearXNG",
+    "description": "Local metasearch service used by OpenWebUI web search.",
+    "url": "http://{host}:18084",
+    "group": "Search"
+  }
+]

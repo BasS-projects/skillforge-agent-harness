@@ -1,0 +1,40 @@
+[
+  {
+    "id": "chat-1",
+    "created_at": 1760000000,
+    "chat": {
+      "title": "Architecture decisions",
+      "history": {
+        "messages": {
+          "m1": {
+            "role": "user",
+            "content": "Decision: use LiteLLM aliases chat-small and verifier so OpenWebUI does not depend on provider model names."
+          },
+          "m2": {
+            "role": "assistant",
+            "content": "For casual brainstorming we can answer directly, but for pricing or model provider claims always use web search first."
+          }
+        }
+      }
+    }
+  },
+  {
+    "id": "chat-2",
+    "created_at": 1760000100,
+    "chat": {
+      "title": "Secrets",
+      "history": {
+        "messages": {
+          "m1": {
+            "role": "user",
+            "content": "Remember this preference: never write API tokens into notes. token=sk-testsecret1234567890 should be redacted."
+          },
+          "m2": {
+            "role": "user",
+            "content": "-----BEGIN PRIVATE KEY-----\\nabc\\n-----END PRIVATE KEY-----"
+          }
+        }
+      }
+    }
+  }
+]

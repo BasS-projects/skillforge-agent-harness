@@ -1,0 +1,209 @@
+from __future__ import annotations
+
+import hashlib
+import re
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any, Iterable
+
+SECRET_PATTERNS = [
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.DOTALL),
+    re.compile(r"\b(?:api[_-]?key|token|secret|password)\s*[:=]\s*['\"]?[^'\"\s]{8,}", re.IGNORECASE),
+    re.compile(r"\bsk-[A-Za-z0-9_-]{12,}\b"),
+]
+
+SIGNAL_PATTERNS = [
+    re.compile(r"\b(remember|preference|prefer|decision|decided|use|do not|don't|never|always)\b", re.IGNORECASE),
+    re.compile(r"\b(architecture|config|endpoint|provider|model|workflow|rule|policy)\b", re.IGNORECASE),
+    re.compile(r"https?://\S+", re.IGNORECASE),
+]
+
+
+@dataclass(frozen=True)
+class NoteCandidate:
+    note_id: str
+    title: str
+    body: str
+    tags: list[str]
+    source_chat_id: str
+    source_title: str
+    source_created_at: int | None
+
+
+def redact_secrets(text: str) -> tuple[str, int, bool]:
+    redacted = text
+    count = 0
+    too_sensitive = False
+    for pattern in SECRET_PATTERNS:
+        matches = pattern.findall(redacted)
+        if matches:
+            count += len(matches)
+            if "PRIVATE KEY" in pattern.pattern:
+                too_sensitive = True
+            redacted = pattern.sub("[REDACTED_SECRET]", redacted)
+    if count >= 3:
+        too_sensitive = True
+    return redacted, count, too_sensitive
+
+
+def extract_candidates(export_data: Any, max_notes: int = 50) -> list[NoteCandidate]:
+    candidates: list[NoteCandidate] = []
+    for chat in _iter_chats(export_data):
+        chat_id = _chat_id(chat)
+        title = _chat_title(chat)
+        created_at = _created_at(chat)
+        for text in _iter_message_text(chat):
+            if len(candidates) >= max_notes:
+                return candidates
+            candidate = _candidate_from_text(text, chat_id, title, created_at)
+            if candidate:
+                candidates.append(candidate)
+    return _dedupe(candidates)
+
+
+def _iter_chats(export_data: Any) -> Iterable[dict[str, Any]]:
+    if isinstance(export_data, list):
+        for item in export_data:
+            if isinstance(item, dict):
+                yield item
+    elif isinstance(export_data, dict):
+        for key in ("chats", "data", "items"):
+            value = export_data.get(key)
+            if isinstance(value, list):
+                for item in value:
+                    if isinstance(item, dict):
+                        yield item
+
+
+def _chat_id(chat: dict[str, Any]) -> str:
+    for key in ("id", "chat_id"):
+        if chat.get(key):
+            return str(chat[key])
+    nested = chat.get("chat")
+    if isinstance(nested, dict):
+        for key in ("id", "chat_id"):
+            if nested.get(key):
+                return str(nested[key])
+    raw = repr(chat)[:500]
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _chat_title(chat: dict[str, Any]) -> str:
+    nested = chat.get("chat")
+    if isinstance(nested, dict) and nested.get("title"):
+        return str(nested["title"])
+    return str(chat.get("title") or "Untitled Chat")
+
+
+def _created_at(chat: dict[str, Any]) -> int | None:
+    value = chat.get("created_at")
+    if isinstance(value, int):
+        return value
+    nested = chat.get("chat")
+    if isinstance(nested, dict) and isinstance(nested.get("created_at"), int):
+        return nested["created_at"]
+    return None
+
+
+def _iter_message_text(chat: dict[str, Any]) -> Iterable[str]:
+    history = chat.get("history")
+    nested = chat.get("chat")
+    if isinstance(nested, dict):
+        history = nested.get("history", history)
+
+    if isinstance(history, dict):
+        messages = history.get("messages")
+        if isinstance(messages, dict):
+            for message in messages.values():
+                text = _message_content(message)
+                if text:
+                    yield text
+        elif isinstance(messages, list):
+            for message in messages:
+                text = _message_content(message)
+                if text:
+                    yield text
+
+    for key in ("messages", "chat"):
+        value = chat.get(key)
+        if isinstance(value, list):
+            for message in value:
+                text = _message_content(message)
+                if text:
+                    yield text
+
+
+def _message_content(message: Any) -> str:
+    if not isinstance(message, dict):
+        return ""
+    content = message.get("content") or message.get("text") or ""
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, dict) and isinstance(item.get("text"), str):
+                parts.append(item["text"])
+            elif isinstance(item, str):
+                parts.append(item)
+        return "\n".join(parts).strip()
+    return str(content).strip()
+
+
+def _candidate_from_text(text: str, chat_id: str, title: str, created_at: int | None) -> NoteCandidate | None:
+    clean, secret_count, too_sensitive = redact_secrets(text.strip())
+    if too_sensitive or len(clean) < 40:
+        return None
+    if not any(pattern.search(clean) for pattern in SIGNAL_PATTERNS):
+        return None
+
+    clipped = _clip(clean, 900)
+    digest = hashlib.sha256(f"{chat_id}:{clipped}".encode("utf-8")).hexdigest()[:12]
+    note_title = _title_from_text(clipped, title)
+    tags = ["ai-chat-km"]
+    if secret_count:
+        tags.append("redacted")
+    if "decision" in clean.lower() or "decided" in clean.lower():
+        tags.append("decision")
+    if "prefer" in clean.lower() or "preference" in clean.lower():
+        tags.append("preference")
+    if "http" in clean.lower():
+        tags.append("source-link")
+
+    return NoteCandidate(
+        note_id=digest,
+        title=note_title,
+        body=clipped,
+        tags=tags,
+        source_chat_id=chat_id,
+        source_title=title,
+        source_created_at=created_at,
+    )
+
+
+def _title_from_text(text: str, fallback: str) -> str:
+    first_line = re.sub(r"\s+", " ", text.splitlines()[0]).strip()
+    first_line = re.sub(r"^[#>*\-\d.\s]+", "", first_line)
+    if len(first_line) < 8:
+        first_line = fallback
+    return _clip(first_line, 72).rstrip(".:")
+
+
+def _clip(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    return text[: limit - 3].rstrip() + "..."
+
+
+def _dedupe(candidates: list[NoteCandidate]) -> list[NoteCandidate]:
+    seen: set[str] = set()
+    result: list[NoteCandidate] = []
+    for candidate in candidates:
+        if candidate.note_id not in seen:
+            result.append(candidate)
+            seen.add(candidate.note_id)
+    return result
+
+
+def iso_from_timestamp(value: int | None) -> str:
+    if value is None:
+        return ""
+    return datetime.fromtimestamp(value, tz=timezone.utc).isoformat()
