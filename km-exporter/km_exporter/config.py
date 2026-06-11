@@ -1,0 +1,41 @@
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+
+def _bool_env(name: str, default: bool = False) -> bool:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+@dataclass(frozen=True)
+class Settings:
+    openwebui_base_url: str
+    openwebui_api_key: str
+    openwebui_knowledge_id: str
+    vault_path: Path
+    notes_dir: str
+    state_path: Path
+    manifest_path: Path
+    interval_seconds: int
+    run_once: bool
+    max_notes_per_run: int
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        return cls(
+            openwebui_base_url=os.getenv("OPENWEBUI_BASE_URL", "http://openwebui:8080").rstrip("/"),
+            openwebui_api_key=os.getenv("OPENWEBUI_API_KEY", ""),
+            openwebui_knowledge_id=os.getenv("OPENWEBUI_KNOWLEDGE_ID", ""),
+            vault_path=Path(os.getenv("OBSIDIAN_VAULT_PATH", "/vault")),
+            notes_dir=os.getenv("KM_NOTES_DIR", "AI Chat KM"),
+            state_path=Path(os.getenv("KM_STATE_PATH", "/state/km-exporter-state.json")),
+            manifest_path=Path(os.getenv("KM_MANIFEST_PATH", "/state/km-exporter-manifest.jsonl")),
+            interval_seconds=int(os.getenv("KM_EXPORT_INTERVAL_SECONDS", "900")),
+            run_once=_bool_env("KM_EXPORT_ONCE"),
+            max_notes_per_run=int(os.getenv("KM_MAX_NOTES_PER_RUN", "50")),
+        )

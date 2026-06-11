@@ -1,0 +1,32 @@
+model_list:
+  - model_name: chat-small
+    litellm_params:
+      model: os.environ/LITELLM_CHAT_SMALL_MODEL
+      api_key: os.environ/GATEWAY_API_KEY
+      api_base: os.environ/GATEWAY_API_BASE
+
+  - model_name: chat-research
+    litellm_params:
+      model: os.environ/LITELLM_CHAT_RESEARCH_MODEL
+      api_key: os.environ/GATEWAY_API_KEY
+      api_base: os.environ/GATEWAY_API_BASE
+
+  - model_name: chat-coding
+    litellm_params:
+      model: os.environ/LITELLM_CHAT_CODING_MODEL
+      api_key: os.environ/GATEWAY_API_KEY
+      api_base: os.environ/GATEWAY_API_BASE
+
+  - model_name: verifier
+    litellm_params:
+      model: os.environ/LITELLM_VERIFIER_MODEL
+      api_key: os.environ/GATEWAY_API_KEY
+      api_base: os.environ/GATEWAY_API_BASE
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+
+litellm_settings:
+  request_timeout: 120
+  num_retries: 2
+  drop_params: true

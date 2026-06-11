@@ -1,0 +1,82 @@
+services:
+  litellm:
+    image: ghcr.io/berriai/litellm:v1.83.7-stable
+    command: ["--config", "/app/config.yaml", "--port", "4000"]
+    environment:
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:-sk-change-me-local-litellm}
+      GATEWAY_API_KEY: ${GATEWAY_API_KEY:-}
+      GATEWAY_API_BASE: ${GATEWAY_API_BASE:-https://api.openai.com/v1}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      LITELLM_CHAT_SMALL_MODEL: ${LITELLM_CHAT_SMALL_MODEL:-openai/gpt-4o-mini}
+      LITELLM_CHAT_RESEARCH_MODEL: ${LITELLM_CHAT_RESEARCH_MODEL:-openai/gpt-4o-mini}
+      LITELLM_CHAT_CODING_MODEL: ${LITELLM_CHAT_CODING_MODEL:-openai/gpt-4o-mini}
+      LITELLM_VERIFIER_MODEL: ${LITELLM_VERIFIER_MODEL:-openai/gpt-4o-mini}
+    volumes:
+      - ./litellm/config.yaml:/app/config.yaml:ro
+    ports:
+      - "127.0.0.1:${LITELLM_PORT:-4000}:4000"
+    restart: unless-stopped
+
+  portal:
+    image: python:3.12-alpine
+    working_dir: /srv/portal
+    command: ["python", "-m", "http.server", "8000"]
+    volumes:
+      - ./portal:/srv/portal:ro
+    ports:
+      - "${PORTAL_BIND_ADDR:-127.0.0.1}:${PORTAL_PORT:-3010}:8000"
+    restart: unless-stopped
+
+  searxng:
+    image: searxng/searxng:latest
+    volumes:
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
+    ports:
+      - "${SEARXNG_BIND_ADDR:-127.0.0.1}:${SEARXNG_PORT:-8080}:8080"
+    restart: unless-stopped
+
+  openwebui:
+    image: ghcr.io/open-webui/open-webui:main
+    environment:
+      OPENAI_API_BASE_URL: http://litellm:4000/v1
+      OPENAI_API_KEY: ${LITELLM_MASTER_KEY:-sk-change-me-local-litellm}
+      ENABLE_OLLAMA_API: "false"
+      ENABLE_WEB_SEARCH: "True"
+      WEB_SEARCH_ENGINE: searxng
+      WEB_SEARCH_RESULT_COUNT: "5"
+      WEB_SEARCH_CONCURRENT_REQUESTS: "10"
+      SEARXNG_QUERY_URL: http://searxng:8080/search?q=<query>
+    volumes:
+      - openwebui-data:/app/backend/data
+    ports:
+      - "${OPENWEBUI_BIND_ADDR:-127.0.0.1}:${OPENWEBUI_PORT:-3000}:8080"
+    depends_on:
+      - litellm
+      - searxng
+    restart: unless-stopped
+
+  km-exporter:
+    build:
+      context: ./km-exporter
+    environment:
+      OPENWEBUI_BASE_URL: http://openwebui:8080
+      OPENWEBUI_API_KEY: ${OPENWEBUI_API_KEY:-}
+      OPENWEBUI_KNOWLEDGE_ID: ${OPENWEBUI_KNOWLEDGE_ID:-}
+      OBSIDIAN_VAULT_PATH: /vault
+      KM_EXPORT_INTERVAL_SECONDS: ${KM_EXPORT_INTERVAL_SECONDS:-900}
+      KM_EXPORT_ONCE: ${KM_EXPORT_ONCE:-false}
+      KM_NOTES_DIR: ${KM_NOTES_DIR:-AI Chat KM}
+      KM_STATE_PATH: /state/km-exporter-state.json
+      KM_MANIFEST_PATH: /state/km-exporter-manifest.jsonl
+      KM_MAX_NOTES_PER_RUN: ${KM_MAX_NOTES_PER_RUN:-50}
+    volumes:
+      - ${OBSIDIAN_VAULT_PATH:-./data/obsidian-vault}:/vault
+      - km-exporter-state:/state
+    depends_on:
+      - openwebui
+    restart: unless-stopped
+
+volumes:
+  openwebui-data:
+  km-exporter-state:
