@@ -47,6 +47,13 @@ services:
       WEB_SEARCH_RESULT_COUNT: "5"
       WEB_SEARCH_CONCURRENT_REQUESTS: "10"
       SEARXNG_QUERY_URL: http://searxng:8080/search?q=<query>
+      # Workaround: use SearXNG snippets as sources instead of fetching every URL.
+      # Prevents "No Source found" when one of the 13 sites blocks the bot UA.
+      BYPASS_WEB_SEARCH_WEB_LOADER: "True"
+      # Skip the embedding/vector-DB retrieval step. Inject snippets directly.
+      # Reason: default English embedding model can't match Thai queries to
+      # English snippets, so the RAG step returns 0 sources.
+      BYPASS_WEB_SEARCH_EMBEDDING_AND_RETRIEVAL: "True"
     volumes:
       - openwebui-data:/app/backend/data
     ports:
