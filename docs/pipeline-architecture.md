@@ -1,18 +1,19 @@
 # Pipeline Architecture
 
-User sees one model in OpenWebUI: `assistant` (with the friendly display name of whatever backend is plugged in, e.g. `Qwen 3.6 35B-A3B`). Everything else — skill routing, classifier, verifier, compaction — is internal. OpenWebUI is in no-auth mode, so anyone reaching the URL is in.
+The user-facing model surface in OpenWebUI is one model: `assistant` (with the friendly display name of whatever backend is plugged in, e.g. `Qwen 3.6 35B-A3B`). Skill routing, classifier, verifier, and compaction stay inside the pipeline. OpenWebUI native skills are available as optional user-called skill prompts, not extra models.
 
 ## Flow per turn
 
 ```
 User
-  └─> OpenWebUI  (model picker: "Qwen 3.6 35B-A3B", no login)
+  └─> OpenWebUI  (auth on; model picker: assistant)
         └─> Pipeline  :8000  (this service)
               ├─ if user typed /compact: summarize and short-circuit
               ├─ if input > COMPACT_THRESHOLD_TOKENS: auto-compact
               ├─ detect @skill prefix in user message
-              ├─ else: classify intent via LiteLLM "classifier"
-              ├─ load skill pack (prompts/skills/<name>.md)
+              ├─ else detect native OpenWebUI PIPELINE_SKILL_ID marker(s)
+              ├─ else: classify intent via LiteLLM "classifier" into 1-3 labels
+              ├─ load selected skill pack(s) (prompts/skills/<name>.md)
               ├─ call LiteLLM "assistant" with composed system prompt
               ├─ call LiteLLM "verifier" with user_msg + answer
               └─ return answer + verdict tag + token-count tag to OpenWebUI
@@ -25,17 +26,15 @@ The pipeline is OpenAI-API compatible. OpenWebUI points at it (`OPENAI_API_BASE_
 
 ## Auth
 
-`WEBUI_AUTH=False`, `ENABLE_SIGNUP=False`, `ENABLE_PERSISTENT_CONFIG=False` on the `openwebui` service. Last one forces the env vars to win over the DB-persisted `ConfigVar` values, so rebuilding the image doesn't silently re-enable auth.
+`WEBUI_AUTH=True`, `ENABLE_SIGNUP=False`, `ENABLE_LOGIN_FORM=True`, and `ENABLE_PERSISTENT_CONFIG=False` on the `openwebui` service. Startup seeds one admin user from `OPENWEBUI_ADMIN_EMAIL` / `OPENWEBUI_ADMIN_PASSWORD`.
 
-**One-time setup:** before first start, wipe the `openwebui-data` volume. OpenWebUI's bootstrap rejects `WEBUI_AUTH=False` if the DB already has users (the only-auth path is locked to fresh DBs).
+Browser login uses email + password. Clients with a Token tab that reject OpenWebUI API keys need a session JWT:
 
 ```bash
-docker compose down
-docker volume rm custom_chatbot_openwebui-data
-docker compose up -d --build
+docker compose exec openwebui python /app/print_jwt.py
 ```
 
-This deletes OpenWebUI's saved chats, users, and admin config. Acceptable for a single-user private stack.
+Paste the full `eyJ...` output. `OPENWEBUI_AUTH_KEY` is still seeded as an API key for API-compatible routes, but it is not the JWT required by stricter streaming clients.
 
 ## Models in this stack
 
@@ -49,17 +48,13 @@ This deletes OpenWebUI's saved chats, users, and admin config. Acceptable for a 
 
 All three currently point at `openai/qwen3.6-35b-a3b` through `GATEWAY_API_BASE` in `.env`. Default in `docker-compose.yml` is `openai/gpt-4o-mini`. Swap any of the three independently in `.env` without touching the pipeline code.
 
-`/v1/models` on the pipeline returns only `assistant` (with a `name` field for the picker label) — that's why the user picker hides `classifier` and `verifier`. The pipeline calls them directly via HTTP, not through the user-facing model surface.
+`/v1/models` on the pipeline returns only `assistant` (with a `name` field for the picker label) — that's why `classifier` and `verifier` stay hidden. The pipeline calls them directly via HTTP, not through the user-facing model surface.
 
-### Sourced from OpenWebUI Pipe functions (10, one per skill)
+### Sourced from OpenWebUI native skills (10, one per skill)
 
-`openwebui/functions/`. One Python file per skill, each a thin `Pipe` that prepends `@<skillname> ` to the last user message and forwards to `http://pipeline:8000/v1/chat/completions`. The pipeline's `parse_skill_prefix` then routes the call to the matching skill pack. OpenWebUI auto-discovers them as separate model entries in the picker, so the user gets 11 picks: `assistant` (default — pipeline auto-routes) plus one per skill.
+`openwebui/seed_skills.py` clones `prompts/skills/*.md` into OpenWebUI's native `skill` table. Each native skill starts with `PIPELINE_SKILL_ID: <skill>`. The pipeline detects one or more markers, strips the native injected prompts from the message list, and applies the canonical pipeline prompt packs once. Legacy pipe functions are removed by `openwebui/cleanup_functions.py` so they do not appear as extra models.
 
-The pipe's URL and auth come from the OpenWebUI container env (`PIPELINE_URL`, `PIPELINE_KEY`, fallback `OPENAI_API_KEY` which is already the LiteLLM master key in the openwebui service env). No new env vars required; no image rebuild.
-
-The `.py` files are bind-mounted from the repo into `/app/backend/data/functions/`. On first startup (or after `docker volume rm custom_chatbot_openwebui-data`), the functions are seeded into OpenWebUI's `webui.db` by `docker compose exec openwebui python /tmp/seed_functions.py` (one-shot). After that, OpenWebUI loads them on every container start.
-
-Adding a new skill: write the new file under `openwebui/functions/` mirroring the pattern, drop the matching `.md` in `prompts/skills/`, add the name to `VALID_SKILLS` and the classifier label regex in `pipeline/app.py`, and add the row to `tmp/seed_functions.py` (or just import it through the OpenWebUI Functions UI for new entries without a rebuild).
+Adding a new skill: drop the matching `.md` in `prompts/skills/`, add the name to `VALID_SKILLS` and the classifier label regex in `pipeline/app.py`, and add the row to `openwebui/seed_skills.py`.
 
 ### Display name in the picker
 
@@ -96,20 +91,23 @@ Persists in `openwebui-data` Docker volume. Untouched by the pipeline change. Se
 | daily      | `caveman`               | `prompts/skills/caveman.md`             | ultra-compressed replies |
 | daily      | `content-engine`        | `prompts/skills/content-engine.md`      | adapt source material into platform-native content |
 
-`prompts/assistant-system.md` is the compacted local-first/evidence-first base prompt (~570 words, terse). It lists the available skills so the user sees them in every chat reply and states the conflict-resolution rules (base prompt > skill pack; retrieved evidence > skill pack; explicit `@skill` override wins for routing only). Adding a new skill = drop a new `.md` in `prompts/skills/`, then update the label set in `pipeline/app.py` (`VALID_SKILLS` + the classifier system prompt in `classify_intent`).
+`prompts/assistant-system.md` is the compacted local-first/evidence-first base prompt (~570 words, terse). It lists the available skills so the user sees them in every chat reply and states the conflict-resolution rules (base prompt > skill pack; retrieved evidence > skill pack; explicit `@skill` override wins for routing only). Multiple native skill markers or multiple leading `@skill` prefixes can combine packs. Adding a new skill = drop a new `.md` in `prompts/skills/`, then update the label set in `pipeline/app.py` (`VALID_SKILLS` + the classifier system prompt in `classify_intent`).
 
 ### Direct skill call vs auto-classify
 
 | User writes                       | Pipeline does                                              |
 |-----------------------------------|------------------------------------------------------------|
 | `@architect multi-tenant billing` | Skip classifier, use `architect` skill, strip `@architect` |
+| `@architect @skeptical-research options` | Skip classifier, use both listed skill packs |
 | `@skeptical-research Linear vs Jira` | Skip classifier, use `skeptical-research`, strip prefix |
 | `@unknown foo`                    | Classifier runs, `unknown` prefix is dropped silently      |
+| native skill `PIPELINE_SKILL_ID: architect` | Strip native prompt, use `architect` skill          |
+| multiple native skill markers | Strip native prompts, use all selected skill packs |
 | `compare Linear vs Jira`          | Classifier labels it, picks `skeptical-research`          |
 | `design a billing system`         | Classifier labels it, picks `architect`                    |
 | `summarize this article`          | Classifier labels it, picks `general` or `article-writing` |
 
-Classifier is a single cheap call to the `classifier` alias: low temperature, `max_tokens=8`, returns one of 10 labels. Falls back to `general` on any failure (network, parse, timeout, or label that does not match `VALID_SKILLS`).
+Classifier is a single cheap call to the `classifier` alias: low temperature, returns one to three labels. Falls back to `general` on any failure (network, parse, timeout, or no label that matches `VALID_SKILLS`).
 
 ## Verifier
 
@@ -181,7 +179,7 @@ A long chat that auto-compacted looks like:
 
 `verifier_enabled` is a per-user setting in OpenWebUI (default `true`). Pipeline reads it from the request payload under `user.metadata.verifier_enabled` (or `user.verifier_enabled` depending on OpenWebUI version).
 
-To toggle in no-auth mode: there's only one user (the auto-created owner). Profile (bottom-left) → Settings → the relevant setting. If OpenWebUI doesn't expose a per-user toggle UI, edit the SQLite DB directly:
+To toggle: Profile (bottom-left) → Settings → the relevant setting. If OpenWebUI doesn't expose a per-user toggle UI, edit the SQLite DB directly:
 
 ```bash
 docker compose exec openwebui sqlite3 /app/backend/data/webui.db \
@@ -204,7 +202,7 @@ prompts/
     └── code.md
 litellm/
 └── config.yaml      # 3 aliases: assistant, classifier, verifier
-docker-compose.yml   # pipeline service; openwebui → pipeline :8000; WEBUI_AUTH=False
+docker-compose.yml   # pipeline service; openwebui → pipeline :8000; WEBUI_AUTH=True
 ```
 
 ## Smoke checks

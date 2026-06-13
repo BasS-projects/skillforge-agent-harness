@@ -58,12 +58,33 @@ services:
     environment:
       OPENAI_API_BASE_URL: http://pipeline:8000/v1
       OPENAI_API_KEY: ${LITELLM_MASTER_KEY:-sk-change-me-local-litellm}
-      # No auth: anyone reaching the URL (Tailscale or localhost) is in.
-      # Survives image rebuilds — set ENABLE_PERSISTENT_CONFIG=False so the
-      # env var wins over the DB-persisted ConfigVar values.
-      WEBUI_AUTH: "False"
+      # Auth ON. Single admin user + API key, both seeded from env.
+      # Browser login: $OPENWEBUI_ADMIN_EMAIL + $OPENWEBUI_ADMIN_PASSWORD.
+      # Client token login: run `docker compose exec openwebui python /app/print_jwt.py`.
+      # Sessions survive `docker compose build` because webui.db lives on the
+      # openwebui-data volume and seed_user.py does NOT rotate the password
+      # on re-seed (only on first boot). ENABLE_PERSISTENT_CONFIG=False keeps
+      # env authoritative for the rest of the config (model list, etc.).
+      WEBUI_AUTH: "True"
       ENABLE_SIGNUP: "False"
+      ENABLE_API_KEYS: "True"
+      ENABLE_LOGIN_FORM: "True"
+      # Local single-user deployment: no password complexity enforcement.
+      ENABLE_PASSWORD_VALIDATION: "False"
       ENABLE_PERSISTENT_CONFIG: "False"
+      # Pass-throughs for seed_user.py. Read at first boot to create the
+      # admin user + auth row. Safe to leave blank if you've already created
+      # the user via the OpenWebUI signup form (which is disabled anyway).
+      OPENWEBUI_ADMIN_EMAIL: ${OPENWEBUI_ADMIN_EMAIL:-admin@local}
+      OPENWEBUI_ADMIN_NAME: ${OPENWEBUI_ADMIN_NAME:-Admin}
+      OPENWEBUI_ADMIN_PASSWORD: ${OPENWEBUI_ADMIN_PASSWORD:-}
+      # API key value for OpenWebUI API compatibility. This is not the JWT
+      # required by strict Token-login clients.
+      OPENWEBUI_AUTH_KEY: ${OPENWEBUI_AUTH_KEY:-${LITELLM_MASTER_KEY:-sk-change-me-local-litellm}}
+      # Stable JWT signing key. Without this OpenWebUI regenerates the key on
+      # every container start, invalidating all live session cookies after a
+      # `docker compose build` — the user gets logged out on every rebuild.
+      WEBUI_SECRET_KEY: ${WEBUI_SECRET_KEY:-}
       ENABLE_OLLAMA_API: "false"
       ENABLE_WEB_SEARCH: "True"
       WEB_SEARCH_ENGINE: searxng
@@ -79,16 +100,18 @@ services:
       BYPASS_WEB_SEARCH_EMBEDDING_AND_RETRIEVAL: "True"
     volumes:
       - openwebui-data:/app/backend/data
-      # 10 Pipe functions, one per skill pack. Each prepends `@<skillname> `
-      # to the user message and forwards to the pipeline. The container's
-      # command override (below) runs seed.sh, which reads these files and
-      # inserts them into the webui.db function table.
-      - ./openwebui/functions:/app/backend/data/functions:ro
+      - ./prompts:/app/prompts:ro
+      # Native OpenWebUI skills are seeded from prompts/skills/*.md. Legacy
+      # pipe functions are removed so they do not show up as extra models.
       - ./openwebui/seed.sh:/app/seed.sh:ro
-      - ./openwebui/seed_functions.py:/app/seed_functions.py:ro
-    # Override the image's default start.sh so we seed the function table
-    # first, then exec the original entrypoint. Idempotent: re-running
-    # delete-and-insert is a no-op cost (10 small files).
+      - ./openwebui/cleanup_functions.py:/app/cleanup_functions.py:ro
+      - ./openwebui/seed_skills.py:/app/seed_skills.py:ro
+      - ./openwebui/print_jwt.py:/app/print_jwt.py:ro
+      # Seeds the admin user + api_key row on first boot. Idempotent: re-runs
+      # leave the password alone (preserves live JWTs) and refresh the API key.
+      - ./openwebui/seed_user.py:/app/seed_user.py:ro
+    # Override the image's default start.sh so we seed user/skills first,
+    # then exec the original entrypoint. Idempotent: re-running is cheap.
     command: ["bash", "-c", "bash /app/seed.sh && exec /app/backend/start.sh"]
     ports:
       - "${OPENWEBUI_BIND_ADDR:-127.0.0.1}:${OPENWEBUI_PORT:-3000}:8080"
