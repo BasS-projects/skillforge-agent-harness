@@ -92,6 +92,42 @@ LiteLLM exposes stable capability aliases:
 
 Change the provider model behind each alias in `.env`. Keep the alias names stable so future local 12B/Q3-Q4 models can replace API models without changing OpenWebUI usage.
 
+## Skill Packs
+
+The pipeline ships with 10 skill packs organized in 3 buckets plus a default. Source of truth is `prompts/skills/*.md` (system-prompt fragments the pipeline prepends to `prompts/assistant-system.md`).
+
+| Bucket    | Skills |
+|-----------|--------|
+| research  | `@skeptical-research`, `@deep-research`, `@research-ops` |
+| architect | `@architect`, `@architect-patterns`, `@product-design` |
+| daily     | `@article-writing`, `@caveman`, `@content-engine` |
+| default   | `@general` |
+
+There is no skill that writes code. The architect bucket is design-only; the assistant is told to redirect code-writing requests to a separate tool.
+
+Two ways to use a skill:
+
+1. **Type `@<skillname> <question>` in the chat input.** The pipeline parses the prefix and loads the matching skill pack.
+2. **Pick a skill from the OpenWebUI model picker.** Each skill is also exposed as a separate model entry (e.g. `Architect`, `Skeptical Research`) via an OpenWebUI Pipe function. The pipe prepends `@<skillname> ` to the user message and forwards to the pipeline. Source: `openwebui/functions/<skill>.py`.
+
+If you don't prefix or pick a skill, the pipeline's classifier auto-routes to the closest bucket. Adding a new skill: drop a new `.md` in `prompts/skills/`, add a new file in `openwebui/functions/` mirroring the existing pattern, then update the label set in `pipeline/app.py` (`VALID_SKILLS` + the classifier system prompt in `classify_intent`) and the `SKILLS` list in `openwebui/seed_functions.py`.
+
+### First-time setup of the OpenWebUI Pipe functions
+
+OpenWebUI does not auto-discover functions from a directory; they must exist in the `function` table of its SQLite DB. The `openwebui/seed.sh` + `openwebui/seed_functions.py` pair runs at every container start (overridden `command` in `docker-compose.yml`) and:
+
+1. Waits up to 60s for the function table to exist (OpenWebUI's lifespan creates it on first boot, so the first run after `docker volume rm custom_chatbot_openwebui-data` will race with that).
+2. Looks up the admin user.
+3. Deletes any prior `function` rows and re-inserts the 10 skill pipes from `openwebui/functions/`.
+
+This is idempotent — every container restart rebuilds the function table from the repo's `.py` files.
+
+To re-seed manually (e.g. after editing a pipe file but the container hasn't restarted):
+
+```bash
+docker compose exec openwebui python /app/seed_functions.py
+```
+
 ## Web Search Policy
 
 Use web search or OpenWebUI Knowledge for:

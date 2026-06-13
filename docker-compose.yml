@@ -8,14 +8,29 @@ services:
       GATEWAY_API_BASE: ${GATEWAY_API_BASE:-https://api.openai.com/v1}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      LITELLM_CHAT_SMALL_MODEL: ${LITELLM_CHAT_SMALL_MODEL:-openai/gpt-4o-mini}
-      LITELLM_CHAT_RESEARCH_MODEL: ${LITELLM_CHAT_RESEARCH_MODEL:-openai/gpt-4o-mini}
-      LITELLM_CHAT_CODING_MODEL: ${LITELLM_CHAT_CODING_MODEL:-openai/gpt-4o-mini}
+      LITELLM_ASSISTANT_MODEL: ${LITELLM_ASSISTANT_MODEL:-openai/gpt-4o-mini}
+      LITELLM_CLASSIFIER_MODEL: ${LITELLM_CLASSIFIER_MODEL:-openai/gpt-4o-mini}
       LITELLM_VERIFIER_MODEL: ${LITELLM_VERIFIER_MODEL:-openai/gpt-4o-mini}
     volumes:
       - ./litellm/config.yaml:/app/config.yaml:ro
     ports:
       - "127.0.0.1:${LITELLM_PORT:-4000}:4000"
+    restart: unless-stopped
+
+  pipeline:
+    build:
+      context: ./pipeline
+    environment:
+      LITELLM_BASE: http://litellm:4000/v1
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:-sk-change-me-local-litellm}
+      LITELLM_ASSISTANT_DISPLAY_NAME: ${LITELLM_ASSISTANT_DISPLAY_NAME:-}
+      COMPACT_THRESHOLD_TOKENS: ${COMPACT_THRESHOLD_TOKENS:-6000}
+      COMPACT_RECENT_TURNS: ${COMPACT_RECENT_TURNS:-6}
+      COMPACT_MAX_SUMMARY_TOKENS: ${COMPACT_MAX_SUMMARY_TOKENS:-600}
+    volumes:
+      - ./prompts:/app/prompts:ro
+    depends_on:
+      - litellm
     restart: unless-stopped
 
   portal:
@@ -26,6 +41,7 @@ services:
       - ./portal:/srv/portal:ro
     ports:
       - "${PORTAL_BIND_ADDR:-127.0.0.1}:${PORTAL_PORT:-3010}:8000"
+      - "127.0.0.1:${PORTAL_PORT:-3010}:8000"
     restart: unless-stopped
 
   searxng:
@@ -34,13 +50,20 @@ services:
       - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
     ports:
       - "${SEARXNG_BIND_ADDR:-127.0.0.1}:${SEARXNG_PORT:-8080}:8080"
+      - "127.0.0.1:${SEARXNG_PORT:-8080}:8080"
     restart: unless-stopped
 
   openwebui:
     image: ghcr.io/open-webui/open-webui:main
     environment:
-      OPENAI_API_BASE_URL: http://litellm:4000/v1
+      OPENAI_API_BASE_URL: http://pipeline:8000/v1
       OPENAI_API_KEY: ${LITELLM_MASTER_KEY:-sk-change-me-local-litellm}
+      # No auth: anyone reaching the URL (Tailscale or localhost) is in.
+      # Survives image rebuilds — set ENABLE_PERSISTENT_CONFIG=False so the
+      # env var wins over the DB-persisted ConfigVar values.
+      WEBUI_AUTH: "False"
+      ENABLE_SIGNUP: "False"
+      ENABLE_PERSISTENT_CONFIG: "False"
       ENABLE_OLLAMA_API: "false"
       ENABLE_WEB_SEARCH: "True"
       WEB_SEARCH_ENGINE: searxng
@@ -56,10 +79,22 @@ services:
       BYPASS_WEB_SEARCH_EMBEDDING_AND_RETRIEVAL: "True"
     volumes:
       - openwebui-data:/app/backend/data
+      # 10 Pipe functions, one per skill pack. Each prepends `@<skillname> `
+      # to the user message and forwards to the pipeline. The container's
+      # command override (below) runs seed.sh, which reads these files and
+      # inserts them into the webui.db function table.
+      - ./openwebui/functions:/app/backend/data/functions:ro
+      - ./openwebui/seed.sh:/app/seed.sh:ro
+      - ./openwebui/seed_functions.py:/app/seed_functions.py:ro
+    # Override the image's default start.sh so we seed the function table
+    # first, then exec the original entrypoint. Idempotent: re-running
+    # delete-and-insert is a no-op cost (10 small files).
+    command: ["bash", "-c", "bash /app/seed.sh && exec /app/backend/start.sh"]
     ports:
       - "${OPENWEBUI_BIND_ADDR:-127.0.0.1}:${OPENWEBUI_PORT:-3000}:8080"
+      - "127.0.0.1:${OPENWEBUI_PORT:-3000}:8080"
     depends_on:
-      - litellm
+      - pipeline
       - searxng
     restart: unless-stopped
 
