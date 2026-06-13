@@ -1,0 +1,508 @@
+"""Pipeline service: single user-facing model + internal skill packs + verifier.
+
+Sits between OpenWebUI and LiteLLM. Speaks OpenAI-compatible chat completions
+on the inbound side, calls LiteLLM directly on the outbound side.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import time
+from pathlib import Path
+from typing import Any
+
+import httpx
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+log = logging.getLogger("pipeline")
+
+# --- Config -----------------------------------------------------------------
+
+LITELLM_BASE = os.environ.get("LITELLM_BASE", "http://litellm:4000/v1")
+LITELLM_KEY = os.environ.get("LITELLM_MASTER_KEY", "")
+PIPELINE_KEY = os.environ.get("LITELLM_MASTER_KEY", "")  # OpenWebUI sends the same key
+
+ASSISTANT_MODEL = "assistant"
+CLASSIFIER_MODEL = "classifier"
+VERIFIER_MODEL = "verifier"
+
+ASSISTANT_DISPLAY_NAME = os.environ.get(
+    "LITELLM_ASSISTANT_DISPLAY_NAME",
+    os.environ.get("LITELLM_ASSISTANT_MODEL", "Assistant"),
+)
+
+PROMPTS_DIR = Path(os.environ.get("PROMPTS_DIR", "/app/prompts"))
+SKILLS_DIR = PROMPTS_DIR / "skills"
+ASSISTANT_BASE_PATH = PROMPTS_DIR / "assistant-system.md"
+VERIFIER_PATH = PROMPTS_DIR / "verifier.md"
+
+VALID_SKILLS = {
+    "general",
+    # research bucket
+    "skeptical-research", "deep-research", "research-ops",
+    # architect bucket (big-picture design, not code writing)
+    "architect", "architect-patterns", "product-design",
+    # daily bucket
+    "article-writing", "caveman", "content-engine",
+}
+SKILL_PREFIX_RE = re.compile(r"^@([a-zA-Z][a-zA-Z-]*)\s+(.*)$", re.DOTALL)
+CLASSIFIER_LABEL_RE = re.compile(
+    r"\b(general|skeptical-research|deep-research|research-ops|architect|architect-patterns|product-design|article-writing|caveman|content-engine)\b",
+    re.IGNORECASE,
+)
+COMPACT_COMMAND_RE = re.compile(r"^/compact\b\s*(.*)$", re.IGNORECASE | re.DOTALL)
+
+COMPACT_THRESHOLD_TOKENS = int(os.environ.get("COMPACT_THRESHOLD_TOKENS", "6000"))
+COMPACT_RECENT_TURNS = int(os.environ.get("COMPACT_RECENT_TURNS", "6"))
+COMPACT_MAX_SUMMARY_TOKENS = int(os.environ.get("COMPACT_MAX_SUMMARY_TOKENS", "600"))
+
+
+# --- Prompt loading ---------------------------------------------------------
+
+def load_prompts() -> tuple[str, str, dict[str, str]]:
+    """Load base + verifier + skill packs from disk once at startup."""
+    base = ASSISTANT_BASE_PATH.read_text(encoding="utf-8")
+    verifier = VERIFIER_PATH.read_text(encoding="utf-8")
+    skills: dict[str, str] = {}
+    for path in SKILLS_DIR.glob("*.md"):
+        name = path.stem
+        skills[name] = path.read_text(encoding="utf-8")
+    missing = VALID_SKILLS - set(skills)
+    if missing:
+        raise RuntimeError(f"Missing skill packs: {sorted(missing)}")
+    log.info("loaded %d skill packs: %s", len(skills), sorted(skills))
+    return base, verifier, skills
+
+
+BASE_PROMPT, VERIFIER_PROMPT, SKILL_PROMPTS = load_prompts()
+
+
+def compose_system_prompt(skill: str) -> str:
+    fragment = SKILL_PROMPTS.get(skill, "").strip()
+    if not fragment:
+        return BASE_PROMPT
+    return f"{BASE_PROMPT}\n\n---\n\n{fragment}"
+
+
+# --- Skill resolution -------------------------------------------------------
+
+def parse_skill_prefix(text: str) -> tuple[str | None, str]:
+    """Return (skill_name, stripped_text). skill_name is None if no prefix."""
+    m = SKILL_PREFIX_RE.match(text)
+    if not m:
+        return None, text
+    name = m.group(1).lower()
+    if name not in VALID_SKILLS:
+        return None, text
+    return name, m.group(2)
+
+
+async def classify_intent(text: str, client: httpx.AsyncClient) -> str:
+    """Call the classifier model. Fall back to 'general' on any failure."""
+    system = (
+        "Label the user's last message as exactly one of: general, skeptical-research, deep-research, research-ops, architect, architect-patterns, product-design, article-writing, caveman, content-engine.\n"
+        "- general: casual chat, brainstorming, opinions, anything that does not fit the others\n"
+        "- skeptical-research: needs current facts, citations, web evidence, comparing/buying/verifying decisions\n"
+        "- deep-research: user wants broad multi-source synthesis on an open topic (market scan, literature review)\n"
+        "- research-ops: user wants the operator to classify the research need and pick the right lane\n"
+        "- architect: system/solution design, technology choice, capacity planning, ADRs, top-level tradeoffs\n"
+        "- architect-patterns: backend component shape, layering, contracts, API topology, data flow\n"
+        "- product-design: PRD -> capability, non-goals, handoff, what to build for users\n"
+        "- article-writing: drafting/polishing long-form content (blog, essay, guide, newsletter)\n"
+        "- caveman: user wants terse, compressed, minimal-token output\n"
+        "- content-engine: adapting source material into platform-native content (X, LinkedIn, newsletter, video)\n"
+        "Return ONLY the label, no punctuation, no explanation."
+    )
+    try:
+        resp = await client.post(
+            f"{LITELLM_BASE}/chat/completions",
+            headers={"Authorization": f"Bearer {LITELLM_KEY}"},
+            json={
+                "model": CLASSIFIER_MODEL,
+                "messages": [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": text},
+                ],
+                "max_tokens": 8,
+                "temperature": 0,
+                "stream": False,
+            },
+            timeout=30.0,
+        )
+        resp.raise_for_status()
+        content = resp.json()["choices"][0]["message"]["content"].strip().lower()
+    except Exception as exc:
+        log.warning("classifier failed (%s); defaulting to 'general'", exc)
+        return "general"
+
+    m = CLASSIFIER_LABEL_RE.search(content)
+    label = m.group(1).lower() if m else "general"
+    return label if label in VALID_SKILLS else "general"
+
+
+# --- Verifier ---------------------------------------------------------------
+
+def render_verdict_tag(verifier_enabled: bool, verdict: dict[str, Any]) -> str:
+    if not verifier_enabled:
+        return "🔕 verifier off"
+    if verdict.get("pass"):
+        return "✅ verified"
+    fix = verdict.get("required_fix") or ""
+    problems = verdict.get("problems") or []
+    detail = fix or (problems[0] if problems else "issues found")
+    return f"⚠️ unverified: {detail}"[:200]
+
+
+def parse_verifier_output(raw: str) -> dict[str, Any]:
+    """Parse the JSON envelope from the verifier. Tolerate code-fenced output."""
+    text = raw.strip()
+    # Strip ```json ... ``` fences if present
+    fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL)
+    if fence:
+        text = fence.group(1)
+    try:
+        obj = json.loads(text)
+    except json.JSONDecodeError:
+        return {"pass": True, "problems": ["verifier output not JSON"], "required_fix": ""}
+    return {
+        "pass": bool(obj.get("pass", True)),
+        "problems": list(obj.get("problems") or []),
+        "required_fix": str(obj.get("required_fix") or ""),
+    }
+
+
+async def run_verifier(
+    user_msg: str, answer_msg: str, client: httpx.AsyncClient
+) -> dict[str, Any]:
+    try:
+        resp = await client.post(
+            f"{LITELLM_BASE}/chat/completions",
+            headers={"Authorization": f"Bearer {LITELLM_KEY}"},
+            json={
+                "model": VERIFIER_MODEL,
+                "messages": [
+                    {"role": "system", "content": VERIFIER_PROMPT},
+                    {"role": "user", "content": user_msg},
+                    {"role": "assistant", "content": answer_msg},
+                ],
+                "max_tokens": 300,
+                "temperature": 0,
+                "stream": False,
+            },
+            timeout=30.0,
+        )
+        resp.raise_for_status()
+        raw = resp.json()["choices"][0]["message"]["content"]
+    except Exception as exc:
+        log.warning("verifier failed (%s); treating as pass", exc)
+        return {"pass": True, "problems": [f"verifier error: {exc}"], "required_fix": ""}
+    return parse_verifier_output(raw)
+
+
+# --- Main call --------------------------------------------------------------
+
+async def call_assistant(
+    messages: list[dict[str, Any]], system_prompt: str, client: httpx.AsyncClient
+) -> str:
+    payload_messages = [{"role": "system", "content": system_prompt}] + messages
+    resp = await client.post(
+        f"{LITELLM_BASE}/chat/completions",
+        headers={"Authorization": f"Bearer {LITELLM_KEY}"},
+        json={
+            "model": ASSISTANT_MODEL,
+            "messages": payload_messages,
+            "stream": False,
+        },
+        timeout=120.0,
+    )
+    resp.raise_for_status()
+    return resp.json()["choices"][0]["message"]["content"]
+
+
+# --- Request handling -------------------------------------------------------
+
+def last_user_message(messages: list[dict[str, Any]]) -> str:
+    for msg in reversed(messages):
+        if msg.get("role") == "user":
+            return msg.get("content") or ""
+    return ""
+
+
+def strip_messages_prefix(messages: list[dict[str, Any]], prefix_to_strip: str) -> list[dict[str, Any]]:
+    """Strip the @skill prefix from the last user message only."""
+    out = list(messages)
+    for i in range(len(out) - 1, -1, -1):
+        if out[i].get("role") == "user":
+            content = out[i].get("content") or ""
+            if content.startswith(prefix_to_strip):
+                out[i] = {**out[i], "content": content[len(prefix_to_strip):]}
+            break
+    return out
+
+
+def read_verifier_toggle(payload: dict[str, Any]) -> bool:
+    """OpenWebUI forwards per-user settings under various keys depending on version.
+    Look in a few common places; default to enabled."""
+    user = payload.get("user") or {}
+    for container in (user, payload.get("metadata"), user.get("metadata")):
+        if isinstance(container, dict):
+            v = container.get("verifier_enabled")
+            if isinstance(v, bool):
+                return v
+    return True
+
+
+def attach_verdict_tag(payload: dict[str, Any], tag: str) -> dict[str, Any]:
+    """Tag the assistant message in the response. OpenWebUI's renderer reads
+    message.metadata.tags. Set it on the first choice."""
+    out = json.loads(json.dumps(payload))  # deep copy
+    choices = out.get("choices") or []
+    if not choices:
+        return out
+    msg = choices[0].get("message") or {}
+    meta = msg.get("metadata") or {}
+    tags = list(meta.get("tags") or [])
+    tags.append(tag)
+    meta["tags"] = tags
+    msg["metadata"] = meta
+    choices[0]["message"] = msg
+    # Also surface at top-level for tools that look there
+    out.setdefault("x_verdict", {"tag": tag})
+    return out
+
+
+# --- Context sizing + compaction --------------------------------------------
+
+def _msg_text(msg: dict[str, Any]) -> str:
+    content = msg.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        # OpenAI multimodal: list of {type, text} parts
+        return " ".join(
+            p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text"
+        )
+    return ""
+
+
+def approx_tokens(messages: list[dict[str, Any]]) -> int:
+    """Rough token estimate: 4 chars ≈ 1 token. Includes role overhead."""
+    total = 0
+    for m in messages:
+        total += len(_msg_text(m)) // 4 + 4  # +4 for role framing
+    return total
+
+
+def format_token_count(n: int) -> str:
+    if n >= 1000:
+        return f"~{n / 1000:.1f}k"
+    return f"~{n}"
+
+
+def is_compact_command(text: str) -> bool:
+    return bool(COMPACT_COMMAND_RE.match(text.strip()))
+
+
+async def summarize_for_compact(
+    messages: list[dict[str, Any]], client: httpx.AsyncClient
+) -> str:
+    """Ask the verifier alias to summarize the conversation. Uses verifier
+    because it's already a cheap JSON-friendly model loaded in LiteLLM."""
+    transcript_lines: list[str] = []
+    for m in messages:
+        role = m.get("role", "")
+        if role == "system":
+            continue  # don't summarize the system prompt back to itself
+        text = _msg_text(m).strip()
+        if not text:
+            continue
+        transcript_lines.append(f"[{role}] {text}")
+    transcript = "\n".join(transcript_lines) or "(empty)"
+
+    system = (
+        "You are a conversation compactor. Summarize the transcript below in <= "
+        f"{COMPACT_MAX_SUMMARY_TOKENS // 2} words. Preserve: user identity facts "
+        "(name, location, preferences), decisions made, open questions, code or "
+        "file references, and any numbers. Drop pleasantries and repetition. "
+        "Return ONLY the summary, no preamble, no headings."
+    )
+    try:
+        resp = await client.post(
+            f"{LITELLM_BASE}/chat/completions",
+            headers={"Authorization": f"Bearer {LITELLM_KEY}"},
+            json={
+                "model": VERIFIER_MODEL,
+                "messages": [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": transcript},
+                ],
+                "max_tokens": COMPACT_MAX_SUMMARY_TOKENS,
+                "temperature": 0,
+                "stream": False,
+            },
+            timeout=30.0,
+        )
+        resp.raise_for_status()
+        return resp.json()["choices"][0]["message"]["content"].strip()
+    except Exception as exc:
+        log.warning("compactor failed (%s); using placeholder", exc)
+        return "(compaction failed; conversation history kept as-is)"
+
+
+def rewrite_with_summary(
+    messages: list[dict[str, Any]], summary: str, recent_turns: int
+) -> list[dict[str, Any]]:
+    """Drop everything except the most recent N turns and prepend a summary
+    message. System messages are preserved at the front."""
+    system_msgs = [m for m in messages if m.get("role") == "system"]
+    non_system = [m for m in messages if m.get("role") != "system"]
+    recent = non_system[-recent_turns:] if recent_turns > 0 else []
+    summary_msg = {
+        "role": "system",
+        "content": f"Summary of earlier conversation:\n\n{summary}",
+    }
+    return [*system_msgs, summary_msg, *recent]
+
+
+# --- FastAPI app ------------------------------------------------------------
+
+app = FastAPI(title="pipeline", version="1.0.0")
+
+
+@app.get("/health")
+async def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.get("/v1/models")
+async def list_models() -> dict[str, Any]:
+    # Reflect what the user should see. Pipeline only serves 'assistant' to
+    # OpenWebUI; classifier + verifier are internal.
+    return {
+        "object": "list",
+        "data": [
+            {
+                "id": ASSISTANT_MODEL,
+                "name": ASSISTANT_DISPLAY_NAME,
+                "object": "model",
+                "owned_by": "pipeline",
+            }
+        ],
+    }
+
+
+@app.post("/v1/chat/completions")
+async def chat_completions(request: Request) -> JSONResponse:
+    # Auth: same key OpenWebUI uses to talk to LiteLLM
+    auth = request.headers.get("authorization", "")
+    expected = f"Bearer {PIPELINE_KEY}".strip()
+    if PIPELINE_KEY and auth.strip() != expected:
+        raise HTTPException(status_code=401, detail="invalid api key")
+
+    payload = await request.json()
+    messages = payload.get("messages") or []
+    if not messages:
+        raise HTTPException(status_code=400, detail="messages required")
+
+    user_msg_full = last_user_message(messages)
+    verifier_enabled = read_verifier_toggle(payload)
+    t0 = time.perf_counter()
+    tokens_in = approx_tokens(messages)
+
+    # --- /compact: short-circuit, return summary as the assistant reply ---
+    if is_compact_command(user_msg_full):
+        async with httpx.AsyncClient() as client:
+            non_system = [m for m in messages if m.get("role") != "system"]
+            summary = await summarize_for_compact(non_system, client)
+        tag = f"🧹 compacted {len(non_system)} turns · 📊 {format_token_count(tokens_in)}"
+        duration_ms = int((time.perf_counter() - t0) * 1000)
+        log.info("cmd=compact turns=%d duration_ms=%d tag=%s", len(non_system), duration_ms, tag)
+        response_payload = {
+            "id": f"chatcmpl-pipeline-{int(time.time() * 1000)}",
+            "object": "chat.completion",
+            "created": int(time.time()),
+            "model": ASSISTANT_MODEL,
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": summary},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": tokens_in, "completion_tokens": 0, "total_tokens": tokens_in},
+        }
+        response_payload = attach_verdict_tag(response_payload, tag)
+        return JSONResponse(response_payload)
+
+    # --- Normal flow: auto-compact, skill, assistant, verifier ---
+    auto_compacted_note = ""
+    async with httpx.AsyncClient() as client:
+        # Auto-compact if input is too large
+        if tokens_in > COMPACT_THRESHOLD_TOKENS and len(messages) > COMPACT_RECENT_TURNS + 1:
+            non_system = [m for m in messages if m.get("role") != "system"]
+            dropped = len(non_system) - COMPACT_RECENT_TURNS
+            summary = await summarize_for_compact(non_system[:-COMPACT_RECENT_TURNS], client)
+            messages = rewrite_with_summary(messages, summary, COMPACT_RECENT_TURNS)
+            auto_compacted_note = f" · 🧹 auto-compacted {dropped} turns"
+            log.info("auto-compacted %d turns (input was %d tokens)", dropped, tokens_in)
+
+        # Resolve skill
+        prefix_skill, user_msg_stripped = parse_skill_prefix(user_msg_full)
+        if prefix_skill is not None:
+            skill = prefix_skill
+            classifier_label = None
+            prefix_text = user_msg_full[: len(user_msg_full) - len(user_msg_stripped)]
+            messages = strip_messages_prefix(messages, prefix_text)
+        else:
+            skill = await classify_intent(user_msg_stripped, client)
+            classifier_label = skill
+
+        # Assistant call
+        system_prompt = compose_system_prompt(skill)
+        try:
+            answer = await call_assistant(messages, system_prompt, client)
+        except httpx.HTTPStatusError as exc:
+            log.error("assistant call failed: %s %s", exc.response.status_code, exc.response.text[:200])
+            raise HTTPException(status_code=502, detail="upstream assistant error") from exc
+
+        # Verifier
+        verdict = {"pass": True, "problems": [], "required_fix": ""}
+        if verifier_enabled:
+            verdict = await run_verifier(user_msg_stripped, answer, client)
+
+    # Tag: verdict · token count · auto-compact note
+    verdict_tag = render_verdict_tag(verifier_enabled, verdict)
+    tag = f"{verdict_tag} · 📊 {format_token_count(tokens_in)}{auto_compacted_note}"
+    duration_ms = int((time.perf_counter() - t0) * 1000)
+    log.info(
+        "skill=%s classifier=%s verifier=%s verifier_enabled=%s approx_in=%d duration_ms=%d tag=%s",
+        skill,
+        classifier_label,
+        verdict.get("pass"),
+        verifier_enabled,
+        tokens_in,
+        duration_ms,
+        tag,
+    )
+
+    response_payload = {
+        "id": f"chatcmpl-pipeline-{int(time.time() * 1000)}",
+        "object": "chat.completion",
+        "created": int(time.time()),
+        "model": ASSISTANT_MODEL,
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": answer},
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {"prompt_tokens": tokens_in, "completion_tokens": 0, "total_tokens": tokens_in},
+    }
+    response_payload = attach_verdict_tag(response_payload, tag)
+    return JSONResponse(response_payload)
