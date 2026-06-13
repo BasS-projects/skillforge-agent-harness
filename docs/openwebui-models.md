@@ -1,29 +1,46 @@
-# OpenWebUI Models — Findings
+# OpenWebUI Models
 
-Historical snapshot. The user-facing model surface changed since this file was written — see `docs/pipeline-architecture.md` for the current flow.
+Current user-facing model surface. See `docs/pipeline-architecture.md` for the full request flow.
 
-## What changed
+## Current model surface
 
-Previously the user saw 4 aliases in the OpenWebUI picker: `chat-small`, `chat-research`, `chat-coding`, `verifier`. The user had to pick the right one; wrong pick = wrong behavior. All four aliased the same backend model.
+OpenWebUI should show one tracked model from this stack:
 
-Now the user sees 1 model: `assistant`. A new `pipeline/` service handles skill routing, classifier, and verifier in the background. LiteLLM now exposes 3 internal aliases (`assistant`, `classifier`, `verifier`); `classifier` and `verifier` are hidden from the user picker.
+| Model | Origin | Purpose |
+|-------|--------|---------|
+| `assistant` | `pipeline/app.py` `/v1/models` | User-facing chat model; pipeline handles skills, classifier, verifier, and compaction. |
 
-## Historical model surface (kept for reference, no longer in code)
+LiteLLM still exposes 3 internal aliases, but OpenWebUI does not list them directly:
 
-| Alias            | Backed by env var                  | Status    |
-|------------------|------------------------------------|-----------|
-| `chat-small`     | `LITELLM_CHAT_SMALL_MODEL`         | removed   |
-| `chat-research`  | `LITELLM_CHAT_RESEARCH_MODEL`      | removed   |
-| `chat-coding`    | `LITELLM_CHAT_CODING_MODEL`        | removed   |
-| `verifier`       | `LITELLM_VERIFIER_MODEL`           | kept (now internal) |
+| Alias | Backed by env var | Purpose |
+|-------|-------------------|---------|
+| `assistant` | `LITELLM_ASSISTANT_MODEL` | Main answer generation |
+| `classifier` | `LITELLM_CLASSIFIER_MODEL` | Intent to one to three skill labels |
+| `verifier` | `LITELLM_VERIFIER_MODEL` | Post-answer verdicts and compaction summaries |
 
-The skill-specific behavior of `chat-research` and `chat-coding` moved into `prompts/skills/{research,code}.md` and is now applied by the pipeline based on classifier output or `@skill` prefix.
+## Skills are not models
 
-## Admin-only `arena` model (still relevant)
+The 10 skill packs are native OpenWebUI skills plus pipeline prompt packs, not model entries. Startup removes the legacy OpenWebUI pipe functions from the `function` table so they do not show as extra models.
+
+Expected OpenWebUI surface:
+
+```text
+/api/v1/functions/ -> 0
+/api/v1/skills/    -> 10
+/api/models        -> assistant plus any manual admin models
+```
+
+Conduit uses OpenWebUI as an OpenAI-compatible chat server and does not render OpenWebUI's native skill picker. In Conduit, call skills with text prefixes, for example:
+
+```text
+@architect @skeptical-research compare these options
+```
+
+## Admin-only `arena-model`
 
 | Alias   | Origin                                             |
 |---------|----------------------------------------------------|
-| `arena` | Added via OpenWebUI Admin UI → Settings → Models  |
+| `arena-model` | Added via OpenWebUI Admin UI → Settings → Models |
 
 Persists in OpenWebUI's SQLite DB inside the `openwebui-data` Docker volume. Survives restarts. Lost on `docker compose down -v`. Not in any tracked file.
 
@@ -32,7 +49,7 @@ Persists in OpenWebUI's SQLite DB inside the `openwebui-data` Docker volume. Sur
 1. Open `http://<OPENWEBUI_BIND_ADDR>:<OPENWEBUI_PORT>`.
 2. Log in as the first/owner account.
 3. Click the profile icon (bottom-left) → **Admin Panel** → **Settings** → **Models**.
-4. Look for the `arena` row. It shows the base URL, model id, and API key source.
+4. Look for the `arena-model` row. It shows the base URL, model id, and API key source.
 
 To version-control it:
 - `litellm/config.yaml` → new `model_name: arena` entry
@@ -43,9 +60,11 @@ Note: if `arena` is moved into LiteLLM, it will appear in `/v1/models`. To keep 
 
 ## See also
 
+- `README.md` — operator-facing usage and smoke checks.
+- `CODEMAP.md` — repository map and source-of-truth pointers.
 - `docs/pipeline-architecture.md` — current flow, skill packs, classifier, verifier, tag, toggle.
 - `prompts/assistant-system.md` — base system prompt applied to every turn.
 - `prompts/verifier.md` — verifier system prompt.
-- `prompts/skills/` — one `.md` per skill (`general`, `research`, `code`).
+- `prompts/skills/` — one `.md` per skill.
 - `litellm/config.yaml` — current 3-alias setup (`assistant`, `classifier`, `verifier`).
 - `pipeline/app.py` — pipeline service code.

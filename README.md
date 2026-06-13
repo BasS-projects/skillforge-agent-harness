@@ -2,9 +2,9 @@
 
 Localhost-first chat stack:
 
-OpenWebUI -> LiteLLM -> provider API models
+OpenWebUI -> pipeline -> LiteLLM -> provider API models
 
-OpenWebUI also uses local SearXNG for web search. A scheduled Python exporter reads OpenWebUI chat history, writes curated Obsidian notes, and can upload those notes into an OpenWebUI Knowledge collection.
+OpenWebUI also uses local SearXNG for web search. The pipeline provides the single user-facing `assistant` model, internal skill routing, verifier tags, and context compaction. A scheduled Python exporter reads OpenWebUI chat history, writes curated Obsidian notes, and can upload those notes into an OpenWebUI Knowledge collection.
 
 The optional service launcher is a static page with links to user-facing services.
 
@@ -21,7 +21,8 @@ The optional service launcher is a static page with links to user-facing service
    - set `LITELLM_MASTER_KEY`
    - set provider API key/base, for example `GATEWAY_API_KEY` and `GATEWAY_API_BASE`
    - set `OBSIDIAN_VAULT_PATH`
-   - leave `OPENWEBUI_API_KEY` empty for the first boot
+   - set `OPENWEBUI_ADMIN_PASSWORD` (the email+password login)
+   - leave `OPENWEBUI_API_KEY` empty for the first boot; it is the exporter's key, separate from browser login, Conduit JWT login, and `OPENWEBUI_AUTH_KEY`
 
 3. Start the UI, LiteLLM, and SearXNG:
 
@@ -37,15 +38,39 @@ The optional service launcher is a static page with links to user-facing service
 
    <http://localhost:3000>
 
-6. Create your OpenWebUI account and API key, then put it in `.env` as `OPENWEBUI_API_KEY`.
+6. Log in to OpenWebUI. See the [Auth](#auth) section below.
 
-7. Optional: create an OpenWebUI Knowledge collection and set `OPENWEBUI_KNOWLEDGE_ID`.
+7. OpenWebUI Settings → Account → API Keys. Copy the key into `.env` as `OPENWEBUI_API_KEY` (this is the key the km-exporter uses, distinct from browser password login and JWT token login).
 
-8. Start the exporter:
+8. Optional: create an OpenWebUI Knowledge collection and set `OPENWEBUI_KNOWLEDGE_ID`.
+
+9. Start the exporter:
 
    ```bash
    docker compose up -d km-exporter
    ```
+
+## Auth
+
+OpenWebUI runs with `WEBUI_AUTH=True` and a single seeded `admin@local` user. Signup is disabled.
+
+Browser login:
+
+- **Email + password** — `admin@local` / `OPENWEBUI_ADMIN_PASSWORD` (set in `.env`; this can be `a` for the local single-user stack).
+
+Conduit/mobile Token login:
+
+```bash
+docker compose exec openwebui python /app/print_jwt.py
+```
+
+Paste the full output. This is a signed OpenWebUI JWT without the `Bearer ` prefix. Do not paste `OPENWEBUI_AUTH_KEY` or `sk-a` into clients that say OpenWebUI API keys are not supported for streaming.
+
+`OPENWEBUI_AUTH_KEY` is still seeded into the OpenWebUI `api_key` table for API-compatible routes and scripts. Override it in `.env` to rotate that API key; rotating is just `docker compose restart openwebui`.
+
+The seed runs from `openwebui/seed.sh` → `openwebui/seed_user.py` at every container start. It is idempotent and **does not rotate the password on re-seed**, so an active JWT session survives `docker compose build openwebui` and `docker compose up -d --build`. To re-create the user from scratch (e.g. after a password change in `.env`), run `docker compose down -v` to wipe the `openwebui-data` volume — this also wipes all chat history.
+
+Sessions, chat history, native skills, and the user row all live in the `openwebui-data` Docker volume. **Do not delete that volume** unless you also want to lose chats.
 
 ## Service Launcher
 
@@ -76,21 +101,22 @@ The launcher supports `{host}` in `portal/services.json`, so service buttons aut
 
 ## Model Routing
 
-OpenWebUI talks only to LiteLLM:
+OpenWebUI talks only to the local pipeline:
 
 ```text
-OPENAI_API_BASE_URL=http://litellm:4000/v1
+OPENAI_API_BASE_URL=http://pipeline:8000/v1
 OPENAI_API_KEY=${LITELLM_MASTER_KEY}
 ```
 
-LiteLLM exposes stable capability aliases:
+The pipeline exposes one user-facing model, `assistant`, and calls LiteLLM's internal aliases directly:
 
-- `chat-small`
-- `chat-research`
-- `chat-coding`
+- `assistant`
+- `classifier`
 - `verifier`
 
 Change the provider model behind each alias in `.env`. Keep the alias names stable so future local 12B/Q3-Q4 models can replace API models without changing OpenWebUI usage.
+
+The old skill pipe functions are intentionally removed from OpenWebUI's `function` table at startup. Do not re-add them to make skills visible in Conduit; they show up as separate models and clutter the picker. The intended model surface is `assistant` only, except for user-created admin models such as `arena-model`.
 
 ## Skill Packs
 
@@ -107,25 +133,41 @@ There is no skill that writes code. The architect bucket is design-only; the ass
 
 Two ways to use a skill:
 
-1. **Type `@<skillname> <question>` in the chat input.** The pipeline parses the prefix and loads the matching skill pack.
-2. **Pick a skill from the OpenWebUI model picker.** Each skill is also exposed as a separate model entry (e.g. `Architect`, `Skeptical Research`) via an OpenWebUI Pipe function. The pipe prepends `@<skillname> ` to the user message and forwards to the pipeline. Source: `openwebui/functions/<skill>.py`.
+1. **Use a native OpenWebUI skill.** The startup seed clones `prompts/skills/*.md` into OpenWebUI's native `skill` table. Each native skill carries a `PIPELINE_SKILL_ID` marker; the pipeline uses one or more markers for routing, strips the native injected prompts, and applies the canonical prompt packs once.
+2. **Type one or more `@<skillname>` prefixes in the chat input.** Example: `@architect @skeptical-research compare these options`. The pipeline strips the prefixes and loads those skill packs.
 
-If you don't prefix or pick a skill, the pipeline's classifier auto-routes to the closest bucket. Adding a new skill: drop a new `.md` in `prompts/skills/`, add a new file in `openwebui/functions/` mirroring the existing pattern, then update the label set in `pipeline/app.py` (`VALID_SKILLS` + the classifier system prompt in `classify_intent`) and the `SKILLS` list in `openwebui/seed_functions.py`.
+If you don't prefix or enable a native skill, the pipeline classifier picks one to three skill packs. Adding a new skill: drop a new `.md` in `prompts/skills/`, then update the label set in `pipeline/app.py` (`VALID_SKILLS` + the classifier system prompt in `classify_intent`) and the `SKILLS` list in `openwebui/seed_skills.py`.
 
-### First-time setup of the OpenWebUI Pipe functions
+### Conduit and Native Skills
 
-OpenWebUI does not auto-discover functions from a directory; they must exist in the `function` table of its SQLite DB. The `openwebui/seed.sh` + `openwebui/seed_functions.py` pair runs at every container start (overridden `command` in `docker-compose.yml`) and:
+Conduit uses OpenWebUI as an OpenAI-compatible chat server. It can authenticate, list models, send chat messages, and stream replies, but it does not render OpenWebUI's native skill picker or workspace skill attachment UI.
 
-1. Waits up to 60s for the function table to exist (OpenWebUI's lifespan creates it on first boot, so the first run after `docker volume rm custom_chatbot_openwebui-data` will race with that).
-2. Looks up the admin user.
-3. Deletes any prior `function` rows and re-inserts the 10 skill pipes from `openwebui/functions/`.
+Use native skill buttons from the OpenWebUI mobile web UI. In Conduit, use text prefixes instead:
 
-This is idempotent — every container restart rebuilds the function table from the repo's `.py` files.
+```text
+@architect @skeptical-research compare these options
+```
 
-To re-seed manually (e.g. after editing a pipe file but the container hasn't restarted):
+If no prefix is provided, the pipeline classifier still picks one to three skill packs automatically. Do not re-add OpenWebUI pipe functions to make skills visible in Conduit; those functions appear as extra models and clutter the picker.
+
+### OpenWebUI Native Skill Setup
+
+The `openwebui/seed.sh` startup script:
+
+1. Seeds the admin user and API key.
+2. Removes legacy pipeline pipe functions from the `function` table so they do not appear as extra models.
+3. Re-inserts the 10 native skill rows from `prompts/skills/*.md`.
+
+To remove legacy pipe functions manually:
 
 ```bash
-docker compose exec openwebui python /app/seed_functions.py
+docker compose exec openwebui python /app/cleanup_functions.py
+```
+
+To re-seed native skills manually:
+
+```bash
+docker compose exec openwebui python /app/seed_skills.py
 ```
 
 ## Web Search Policy
@@ -141,6 +183,17 @@ Use web search or OpenWebUI Knowledge for:
 Direct model answers are fine for casual chat, brainstorming, rewriting, and non-factual reasoning.
 
 The prompt templates are in `prompts/`.
+
+## Runtime Services
+
+| Service | Role | User-facing |
+|---------|------|-------------|
+| `openwebui` | Chat UI, auth, native skills, web search UI, chat history | Yes, port `OPENWEBUI_PORT` |
+| `pipeline` | OpenAI-compatible gateway for `assistant`, skill routing, verifier, compaction | No direct UI |
+| `litellm` | Provider gateway for `assistant`, `classifier`, `verifier` aliases | No direct UI |
+| `searxng` | Local metasearch backend for OpenWebUI web search | Optional, port `SEARXNG_PORT` |
+| `portal` | Static launcher page for service links | Yes, port `PORTAL_PORT` |
+| `km-exporter` | Scheduled chat export to Obsidian and optional OpenWebUI Knowledge upload | No UI |
 
 ## KM Exporter
 
@@ -169,14 +222,46 @@ LiteLLM models endpoint:
 curl -H "Authorization: Bearer $LITELLM_MASTER_KEY" http://localhost:4000/v1/models
 ```
 
-LiteLLM chat alias:
+Pipeline models endpoint:
+
+```bash
+docker compose exec -T pipeline python - <<'PY'
+import json, urllib.request
+print(json.dumps(json.loads(urllib.request.urlopen("http://127.0.0.1:8000/v1/models").read()), indent=2))
+PY
+```
+
+LiteLLM assistant alias:
 
 ```bash
 curl http://localhost:4000/v1/chat/completions \
   -H "Authorization: Bearer $LITELLM_MASTER_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"model":"chat-small","messages":[{"role":"user","content":"Say ok."}]}'
+  -d '{"model":"assistant","messages":[{"role":"user","content":"Say ok."}]}'
 ```
+
+OpenWebUI function/skill/model surface:
+
+```bash
+docker compose exec -T openwebui python - <<'PY'
+import json, os, urllib.request
+payload=json.dumps({"email": os.environ["OPENWEBUI_ADMIN_EMAIL"], "password": os.environ["OPENWEBUI_ADMIN_PASSWORD"]}).encode()
+req=urllib.request.Request("http://127.0.0.1:8080/api/v1/auths/signin", data=payload, headers={"Content-Type":"application/json"})
+with urllib.request.urlopen(req) as r:
+    token=json.loads(r.read())["token"]
+for path in ["/api/v1/functions/", "/api/v1/skills/", "/api/models"]:
+    req=urllib.request.Request("http://127.0.0.1:8080"+path, headers={"Authorization":"Bearer "+token})
+    with urllib.request.urlopen(req) as r:
+        data=json.loads(r.read())
+    if path == "/api/models":
+        models=data.get("data") or data.get("models") or []
+        print(path, [m.get("id") or m.get("name") for m in models])
+    else:
+        print(path, len(data))
+PY
+```
+
+Expected shape: `/api/v1/functions/` is `0`, `/api/v1/skills/` is `10`, and `/api/models` includes `assistant` plus any manually created admin models.
 
 SearXNG JSON search:
 
@@ -184,13 +269,13 @@ SearXNG JSON search:
 curl "http://localhost:18084/search?q=openwebui&format=json"
 ```
 
-OpenWebUI chat through LiteLLM:
+OpenWebUI chat through the pipeline:
 
 ```bash
 curl http://localhost:3000/api/chat/completions \
   -H "Authorization: Bearer $OPENWEBUI_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"model":"chat-small","messages":[{"role":"user","content":"Use one sentence to say ok."}]}'
+  -d '{"model":"assistant","messages":[{"role":"user","content":"Use one sentence to say ok."}]}'
 ```
 
 OpenWebUI Knowledge recall after exporter upload:
@@ -199,15 +284,11 @@ OpenWebUI Knowledge recall after exporter upload:
 curl http://localhost:3000/api/chat/completions \
   -H "Authorization: Bearer $OPENWEBUI_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"model":"chat-small","messages":[{"role":"user","content":"What does my AI chat KM say about LiteLLM aliases?"}],"files":[{"type":"collection","id":"'"$OPENWEBUI_KNOWLEDGE_ID"'"}]}'
+  -d '{"model":"assistant","messages":[{"role":"user","content":"What does my AI chat KM say about LiteLLM aliases?"}],"files":[{"type":"collection","id":"'"$OPENWEBUI_KNOWLEDGE_ID"'"}]}'
 ```
 
 ## Local Tests
 
 ```bash
-cd km-exporter
-python -m venv .venv
-. .venv/bin/activate
-pip install -r requirements-dev.txt
-pytest
+uv run --with pytest --with requests pytest km-exporter/tests
 ```

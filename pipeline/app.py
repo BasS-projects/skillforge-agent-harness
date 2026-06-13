@@ -50,7 +50,11 @@ VALID_SKILLS = {
     # daily bucket
     "article-writing", "caveman", "content-engine",
 }
-SKILL_PREFIX_RE = re.compile(r"^@([a-zA-Z][a-zA-Z-]*)\s+(.*)$", re.DOTALL)
+SKILL_PREFIX_TOKEN_RE = re.compile(r"^@([a-zA-Z][a-zA-Z-]*)\b\s*", re.DOTALL)
+NATIVE_SKILL_MARKER_RE = re.compile(
+    r"^\s*PIPELINE_SKILL_ID:\s*([a-zA-Z][a-zA-Z-]*)\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
 CLASSIFIER_LABEL_RE = re.compile(
     r"\b(general|skeptical-research|deep-research|research-ops|architect|architect-patterns|product-design|article-writing|caveman|content-engine)\b",
     re.IGNORECASE,
@@ -82,30 +86,88 @@ def load_prompts() -> tuple[str, str, dict[str, str]]:
 BASE_PROMPT, VERIFIER_PROMPT, SKILL_PROMPTS = load_prompts()
 
 
-def compose_system_prompt(skill: str) -> str:
-    fragment = SKILL_PROMPTS.get(skill, "").strip()
-    if not fragment:
+def dedupe_skills(skills: list[str]) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for skill in skills:
+        if skill not in VALID_SKILLS or skill in seen:
+            continue
+        seen.add(skill)
+        out.append(skill)
+    if len(out) > 1 and "general" in out:
+        out = [skill for skill in out if skill != "general"]
+    return out or ["general"]
+
+
+def compose_system_prompt(skills: list[str]) -> str:
+    selected = dedupe_skills(skills)
+    fragments = [
+        f"## Skill Pack: {skill}\n\n{SKILL_PROMPTS.get(skill, '').strip()}"
+        for skill in selected
+        if SKILL_PROMPTS.get(skill, "").strip()
+    ]
+    if not fragments:
         return BASE_PROMPT
-    return f"{BASE_PROMPT}\n\n---\n\n{fragment}"
+    return f"{BASE_PROMPT}\n\n---\n\n" + "\n\n---\n\n".join(fragments)
 
 
 # --- Skill resolution -------------------------------------------------------
 
-def parse_skill_prefix(text: str) -> tuple[str | None, str]:
-    """Return (skill_name, stripped_text). skill_name is None if no prefix."""
-    m = SKILL_PREFIX_RE.match(text)
-    if not m:
-        return None, text
-    name = m.group(1).lower()
-    if name not in VALID_SKILLS:
-        return None, text
-    return name, m.group(2)
+def parse_skill_prefixes(text: str) -> tuple[list[str], str]:
+    """Return leading @skill prefixes and stripped text."""
+    skills: list[str] = []
+    rest = text
+    while True:
+        match = SKILL_PREFIX_TOKEN_RE.match(rest)
+        if not match:
+            break
+        skill = match.group(1).lower()
+        if skill not in VALID_SKILLS:
+            break
+        skills.append(skill)
+        rest = rest[match.end():]
+    return dedupe_skills(skills), rest
 
 
-async def classify_intent(text: str, client: httpx.AsyncClient) -> str:
-    """Call the classifier model. Fall back to 'general' on any failure."""
+def find_native_skill_markers(messages: list[dict[str, Any]]) -> list[str]:
+    """Return native OpenWebUI skill markers found in the request."""
+    skills: list[str] = []
+    for msg in messages:
+        text = _msg_text(msg)
+        for match in NATIVE_SKILL_MARKER_RE.finditer(text):
+            skill = match.group(1).lower()
+            if skill in VALID_SKILLS:
+                skills.append(skill)
+    return dedupe_skills(skills) if skills else []
+
+
+def strip_native_skill_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Remove native-skill marker prompts so LiteLLM sees one canonical prompt.
+
+    OpenWebUI native skills inject their own prompt text into the message list.
+    The marker is only a routing signal for this pipeline; the canonical prompt
+    is loaded from prompts/skills/<skill>.md by compose_system_prompt().
+    """
+    out: list[dict[str, Any]] = []
+    for msg in messages:
+        text = _msg_text(msg)
+        if not NATIVE_SKILL_MARKER_RE.search(text):
+            out.append(msg)
+            continue
+
+        if msg.get("role") == "system":
+            continue
+
+        stripped = NATIVE_SKILL_MARKER_RE.sub("", text).strip()
+        if stripped:
+            out.append({**msg, "content": stripped})
+    return out
+
+
+async def classify_intent(text: str, client: httpx.AsyncClient) -> list[str]:
+    """Call the classifier model. Fall back to ['general'] on any failure."""
     system = (
-        "Label the user's last message as exactly one of: general, skeptical-research, deep-research, research-ops, architect, architect-patterns, product-design, article-writing, caveman, content-engine.\n"
+        "Label the user's last message with one to three skill labels from: general, skeptical-research, deep-research, research-ops, architect, architect-patterns, product-design, article-writing, caveman, content-engine.\n"
         "- general: casual chat, brainstorming, opinions, anything that does not fit the others\n"
         "- skeptical-research: needs current facts, citations, web evidence, comparing/buying/verifying decisions\n"
         "- deep-research: user wants broad multi-source synthesis on an open topic (market scan, literature review)\n"
@@ -116,7 +178,7 @@ async def classify_intent(text: str, client: httpx.AsyncClient) -> str:
         "- article-writing: drafting/polishing long-form content (blog, essay, guide, newsletter)\n"
         "- caveman: user wants terse, compressed, minimal-token output\n"
         "- content-engine: adapting source material into platform-native content (X, LinkedIn, newsletter, video)\n"
-        "Return ONLY the label, no punctuation, no explanation."
+        "Return ONLY comma-separated labels, no explanation. Prefer one label unless multiple skill packs are clearly useful."
     )
     try:
         resp = await client.post(
@@ -138,11 +200,10 @@ async def classify_intent(text: str, client: httpx.AsyncClient) -> str:
         content = resp.json()["choices"][0]["message"]["content"].strip().lower()
     except Exception as exc:
         log.warning("classifier failed (%s); defaulting to 'general'", exc)
-        return "general"
+        return ["general"]
 
-    m = CLASSIFIER_LABEL_RE.search(content)
-    label = m.group(1).lower() if m else "general"
-    return label if label in VALID_SKILLS else "general"
+    labels = [m.group(1).lower() for m in CLASSIFIER_LABEL_RE.finditer(content)]
+    return dedupe_skills(labels[:3])
 
 
 # --- Verifier ---------------------------------------------------------------
@@ -452,18 +513,26 @@ async def chat_completions(request: Request) -> JSONResponse:
             log.info("auto-compacted %d turns (input was %d tokens)", dropped, tokens_in)
 
         # Resolve skill
-        prefix_skill, user_msg_stripped = parse_skill_prefix(user_msg_full)
-        if prefix_skill is not None:
-            skill = prefix_skill
+        native_skills = find_native_skill_markers(messages)
+        if native_skills:
+            messages = strip_native_skill_messages(messages)
+            user_msg_full = last_user_message(messages)
+
+        prefix_skills, user_msg_stripped = parse_skill_prefixes(user_msg_full)
+        if prefix_skills:
+            skills = prefix_skills
             classifier_label = None
             prefix_text = user_msg_full[: len(user_msg_full) - len(user_msg_stripped)]
             messages = strip_messages_prefix(messages, prefix_text)
+        elif native_skills:
+            skills = native_skills
+            classifier_label = None
         else:
-            skill = await classify_intent(user_msg_stripped, client)
-            classifier_label = skill
+            skills = await classify_intent(user_msg_stripped, client)
+            classifier_label = ",".join(skills)
 
         # Assistant call
-        system_prompt = compose_system_prompt(skill)
+        system_prompt = compose_system_prompt(skills)
         try:
             answer = await call_assistant(messages, system_prompt, client)
         except httpx.HTTPStatusError as exc:
@@ -480,8 +549,8 @@ async def chat_completions(request: Request) -> JSONResponse:
     tag = f"{verdict_tag} · 📊 {format_token_count(tokens_in)}{auto_compacted_note}"
     duration_ms = int((time.perf_counter() - t0) * 1000)
     log.info(
-        "skill=%s classifier=%s verifier=%s verifier_enabled=%s approx_in=%d duration_ms=%d tag=%s",
-        skill,
+        "skills=%s classifier=%s verifier=%s verifier_enabled=%s approx_in=%d duration_ms=%d tag=%s",
+        ",".join(skills),
         classifier_label,
         verdict.get("pass"),
         verifier_enabled,
