@@ -27,6 +27,22 @@ services:
       COMPACT_THRESHOLD_TOKENS: ${COMPACT_THRESHOLD_TOKENS:-6000}
       COMPACT_RECENT_TURNS: ${COMPACT_RECENT_TURNS:-6}
       COMPACT_MAX_SUMMARY_TOKENS: ${COMPACT_MAX_SUMMARY_TOKENS:-600}
+      # Free self-hosted link reader: detect URLs in the latest user message,
+      # fetch them with bounded timeouts/bytes, inject source text into the
+      # assistant context. Disabled by toggling LINK_READER_ENABLED=False.
+      LINK_READER_ENABLED: ${LINK_READER_ENABLED:-True}
+      LINK_READER_MAX_URLS: ${LINK_READER_MAX_URLS:-3}
+      LINK_READER_MAX_BYTES_PER_SOURCE: ${LINK_READER_MAX_BYTES_PER_SOURCE:-1048576}
+      LINK_READER_TIMEOUT_SECONDS: ${LINK_READER_TIMEOUT_SECONDS:-15}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      # SearXNG fallback: when a direct URL fetch fails, query the local
+      # SearXNG JSON endpoint for snippets and label them as snippets
+      # (not full page content). Set LINK_READER_FALLBACK_SEARCH_ENABLED=False
+      # to disable the fallback.
+      SEARXNG_BASE_URL: ${SEARXNG_BASE_URL:-http://searxng:8080}
+      LINK_READER_FALLBACK_SEARCH_ENABLED: ${LINK_READER_FALLBACK_SEARCH_ENABLED:-True}
+      SEARXNG_TIMEOUT_SECONDS: ${SEARXNG_TIMEOUT_SECONDS:-10}
+      LINK_READER_SEARXNG_MAX_RESULTS: ${LINK_READER_SEARXNG_MAX_RESULTS:-5}
     volumes:
       - ./prompts:/app/prompts:ro
     depends_on:
@@ -41,7 +57,6 @@ services:
       - ./portal:/srv/portal:ro
     ports:
       - "${PORTAL_BIND_ADDR:-127.0.0.1}:${PORTAL_PORT:-3010}:8000"
-      - "127.0.0.1:${PORTAL_PORT:-3010}:8000"
     restart: unless-stopped
 
   searxng:
@@ -50,7 +65,6 @@ services:
       - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
     ports:
       - "${SEARXNG_BIND_ADDR:-127.0.0.1}:${SEARXNG_PORT:-8080}:8080"
-      - "127.0.0.1:${SEARXNG_PORT:-8080}:8080"
     restart: unless-stopped
 
   openwebui:
@@ -115,7 +129,6 @@ services:
     command: ["bash", "-c", "bash /app/seed.sh && exec /app/backend/start.sh"]
     ports:
       - "${OPENWEBUI_BIND_ADDR:-127.0.0.1}:${OPENWEBUI_PORT:-3000}:8080"
-      - "127.0.0.1:${OPENWEBUI_PORT:-3000}:8080"
     depends_on:
       - pipeline
       - searxng

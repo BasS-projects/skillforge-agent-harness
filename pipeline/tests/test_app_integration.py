@@ -1,0 +1,141 @@
+"""Integration tests for pipeline/app.py: link-reader wiring + formatting.
+
+`format_retrieved_sources` lives in app.py alongside the FastAPI app, and
+app.py reads prompts from disk at import time. We point PROMPTS_DIR at the
+real repo prompts before importing so the module loads.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+# Must happen before `import app` so module-level `load_prompts()` succeeds.
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_PROMPTS_DIR = _REPO_ROOT / "prompts"
+os.environ.setdefault("PROMPTS_DIR", str(_PROMPTS_DIR))
+
+import app  # noqa: E402
+import link_reader  # noqa: E402
+
+
+# --- format_retrieved_sources ----------------------------------------------
+
+def test_format_returns_empty_for_no_results() -> None:
+    assert app.format_retrieved_sources([]) == ""
+
+
+def test_format_returns_empty_when_all_failed() -> None:
+    results = [
+        link_reader.SourceResult(
+            url="https://example.com/",
+            title=None,
+            text="",
+            content_type="text/html",
+            ok=False,
+            failure_reason="http 404",
+            bytes_read=0,
+        ),
+    ]
+    assert app.format_retrieved_sources(results) == ""
+
+
+def test_format_returns_empty_when_ok_but_empty_text() -> None:
+    # ok=True but text="" should not be injected (defensive: link_reader
+    # only returns text="" alongside ok=False today, but the format helper
+    # treats empty text as not worth citing).
+    results = [
+        link_reader.SourceResult(
+            url="https://example.com/",
+            title="T",
+            text="",
+            content_type="text/html",
+            ok=True,
+            failure_reason=None,
+            bytes_read=0,
+        ),
+    ]
+    assert app.format_retrieved_sources(results) == ""
+
+
+def test_format_renders_two_sources_with_titles_and_urls() -> None:
+    results = [
+        link_reader.SourceResult(
+            url="https://example.com/a",
+            title="Example A",
+            text="body of A",
+            content_type="text/html",
+            ok=True,
+            failure_reason=None,
+            bytes_read=10,
+        ),
+        link_reader.SourceResult(
+            url="https://example.com/b",
+            title="Example B",
+            text="body of B",
+            content_type="text/markdown",
+            ok=True,
+            failure_reason=None,
+            bytes_read=10,
+        ),
+    ]
+    out = app.format_retrieved_sources(results)
+    assert "Example A" in out
+    assert "https://example.com/a" in out
+    assert "body of A" in out
+    assert "Example B" in out
+    assert "https://example.com/b" in out
+    assert "body of B" in out
+    # Header explains the injection's purpose.
+    assert "Retrieved sources" in out
+    # Failed sources must not leak in.
+    assert "http 404" not in out
+    assert "failure" not in out.lower()
+
+
+def test_format_falls_back_to_url_when_title_missing() -> None:
+    results = [
+        link_reader.SourceResult(
+            url="https://example.com/no-title",
+            title=None,
+            text="hi",
+            content_type="text/html",
+            ok=True,
+            failure_reason=None,
+            bytes_read=2,
+        ),
+    ]
+    out = app.format_retrieved_sources(results)
+    # No title -> URL is used as the heading.
+    assert "### https://example.com/no-title (https://example.com/no-title)" in out
+
+
+def test_format_skips_failed_sources_among_ok() -> None:
+    """A mix of ok=True and ok=False should drop the failed entries."""
+    results = [
+        link_reader.SourceResult(
+            url="https://ok.example/",
+            title="OK",
+            text="kept",
+            content_type="text/html",
+            ok=True,
+            failure_reason=None,
+            bytes_read=4,
+        ),
+        link_reader.SourceResult(
+            url="https://bad.example/",
+            title=None,
+            text="",
+            content_type="text/html",
+            ok=False,
+            failure_reason="http 500",
+            bytes_read=0,
+        ),
+    ]
+    out = app.format_retrieved_sources(results)
+    assert "https://ok.example/" in out
+    assert "kept" in out
+    assert "https://bad.example/" not in out
+    assert "http 500" not in out
