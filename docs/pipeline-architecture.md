@@ -14,7 +14,11 @@ User
               ├─ else detect native OpenWebUI PIPELINE_SKILL_ID marker(s)
               ├─ else: classify intent via LiteLLM "classifier" into 1-3 labels
               ├─ load selected skill pack(s) (prompts/skills/<name>.md)
+              ├─ detect URLs in the latest user message and fetch them
+              │     (GitHub repo/blob, HTML, PDF, text-like, with a SearXNG
+              │      snippet fallback on direct-fetch failure)
               ├─ call LiteLLM "assistant" with composed system prompt
+              │     (+ injected source context as an extra system message)
               ├─ call LiteLLM "verifier" with user_msg + answer
               └─ return answer + verdict tag + token-count tag to OpenWebUI
                     │
@@ -23,6 +27,10 @@ User
 ```
 
 The pipeline is OpenAI-API compatible. OpenWebUI points at it (`OPENAI_API_BASE_URL=http://pipeline:8000/v1`) and never knows LiteLLM exists.
+
+### Link reader
+
+When the latest user message contains `http(s)://` URLs, the pipeline fetches them before calling the assistant. See [Free Self-Hosted Link Reader](link-reader.md) for behavior, supported sources, env vars, and known limits. The verifier sees the original user message + answer, not the injected source text; the OpenWebUI model surface is unchanged.
 
 ## Auth
 
@@ -54,7 +62,7 @@ All three currently point at `openai/qwen3.6-35b-a3b` through `GATEWAY_API_BASE`
 
 `openwebui/seed_skills.py` clones `prompts/skills/*.md` into OpenWebUI's native `skill` table. Each native skill starts with `PIPELINE_SKILL_ID: <skill>`. The pipeline detects one or more markers, strips the native injected prompts from the message list, and applies the canonical pipeline prompt packs once. Legacy pipe functions are removed by `openwebui/cleanup_functions.py` so they do not appear as extra models.
 
-Adding a new skill: drop the matching `.md` in `prompts/skills/`, add the name to `VALID_SKILLS` and the classifier label regex in `pipeline/app.py`, and add the row to `openwebui/seed_skills.py`.
+Adding a new skill: drop the matching `.md` in `prompts/skills/`, add the name to `VALID_SKILLS` and the classifier label regex in `pipeline/app.py`, and add the row to `openwebui/seed_skills.py`. Also set or confirm its origin tag in `openwebui/seed_skills.py`: repo-sourced skills default to `imported`, local admin-authored skills use `admin-written`, and Hermes/AI-authored admin skills use `ai-admin-written`. If a new skill appears to come from another repo, assume `imported` but ask the user to confirm.
 
 ### Display name in the picker
 
@@ -78,20 +86,20 @@ Persists in `openwebui-data` Docker volume. Untouched by the pipeline change. Se
 
 `prompts/skills/`. Each file is a system-prompt fragment the pipeline prepends to `prompts/assistant-system.md`. The registry is **10 skills** organized in **3 buckets** plus a default. There is no skill that writes code — design work is at the architecture layer, not the implementation layer.
 
-| Bucket     | Skill (`@name`)         | File                                    | One-liner |
-|------------|-------------------------|-----------------------------------------|-----------|
-| default    | `general`               | (no file — base prompt only)            | base behavior, no overlay |
-| research   | `skeptical-research`    | `prompts/skills/skeptical-research.md`  | evidence-driven, citation discipline, source ranking |
-| research   | `deep-research`         | `prompts/skills/deep-research.md`       | broad multi-source synthesis on an open topic |
-| research   | `research-ops`          | `prompts/skills/research-ops.md`        | operator that classifies the ask and picks the lane |
-| architect  | `architect`             | `prompts/skills/architect.md`           | system/solution design, ADRs, top-level tradeoffs |
-| architect  | `architect-patterns`    | `prompts/skills/architect-patterns.md`  | backend component shape, layering, contracts |
-| architect  | `product-design`        | `prompts/skills/product-design.md`      | PRD → capability, non-goals, handoff |
-| daily      | `article-writing`       | `prompts/skills/article-writing.md`     | long-form content, real voice, proof not adjectives |
-| daily      | `caveman`               | `prompts/skills/caveman.md`             | ultra-compressed replies |
-| daily      | `content-engine`        | `prompts/skills/content-engine.md`      | adapt source material into platform-native content |
+| Bucket     | Skill (`@name`)         | Origin tag       | File                                    | One-liner |
+|------------|-------------------------|------------------|-----------------------------------------|-----------|
+| default    | `general`               | `imported`       | `prompts/skills/general.md`             | base behavior, no overlay |
+| research   | `skeptical-research`    | `admin-written`  | `prompts/skills/skeptical-research.md`  | evidence-driven, citation discipline, source ranking |
+| research   | `deep-research`         | `imported`       | `prompts/skills/deep-research.md`       | broad multi-source synthesis on an open topic |
+| research   | `research-ops`          | `imported`       | `prompts/skills/research-ops.md`        | operator that classifies the ask and picks the lane |
+| architect  | `architect`             | `imported`       | `prompts/skills/architect.md`           | system/solution design, ADRs, top-level tradeoffs |
+| architect  | `architect-patterns`    | `imported`       | `prompts/skills/architect-patterns.md`  | backend component shape, layering, contracts |
+| architect  | `product-design`        | `imported`       | `prompts/skills/product-design.md`      | PRD -> capability, non-goals, handoff |
+| daily      | `article-writing`       | `imported`       | `prompts/skills/article-writing.md`     | long-form content, real voice, proof not adjectives |
+| daily      | `caveman`               | `imported`       | `prompts/skills/caveman.md`             | ultra-compressed replies |
+| daily      | `content-engine`        | `imported`       | `prompts/skills/content-engine.md`      | adapt source material into platform-native content |
 
-`prompts/assistant-system.md` is the compacted local-first/evidence-first base prompt (~570 words, terse). It lists the available skills so the user sees them in every chat reply and states the conflict-resolution rules (base prompt > skill pack; retrieved evidence > skill pack; explicit `@skill` override wins for routing only). Multiple native skill markers or multiple leading `@skill` prefixes can combine packs. Adding a new skill = drop a new `.md` in `prompts/skills/`, then update the label set in `pipeline/app.py` (`VALID_SKILLS` + the classifier system prompt in `classify_intent`).
+`prompts/assistant-system.md` is the compacted local-first/evidence-first base prompt (~570 words, terse). It lists the available skills so the user sees them in every chat reply and states the conflict-resolution rules (base prompt > skill pack; retrieved evidence > skill pack; explicit `@skill` override wins for routing only). Multiple native skill markers or multiple leading `@skill` prefixes can combine packs. Adding a new skill = drop a new `.md` in `prompts/skills/`, then update the label set in `pipeline/app.py` (`VALID_SKILLS` + the classifier system prompt in `classify_intent`) and the origin tag in `openwebui/seed_skills.py`.
 
 ### Direct skill call vs auto-classify
 

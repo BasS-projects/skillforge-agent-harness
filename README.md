@@ -6,6 +6,10 @@ OpenWebUI -> pipeline -> LiteLLM -> provider API models
 
 OpenWebUI also uses local SearXNG for web search. The pipeline provides the single user-facing `assistant` model, internal skill routing, verifier tags, and context compaction. A scheduled Python exporter reads OpenWebUI chat history, writes curated Obsidian notes, and can upload those notes into an OpenWebUI Knowledge collection.
 
+The pipeline also reads URLs the user pastes into a message, fetches them with bounded timeouts/bytes, and injects source context into the assistant call. See [Free Self-Hosted Link Reader](docs/link-reader.md).
+
+Optional Hermes-primary mode makes Hermes Agent the normal chat model behind OpenWebUI while keeping the pipeline `assistant` as a fallback. See [Hermes Primary Learning Chat Agent](docs/hermes-primary-agent.md).
+
 The optional service launcher is a static page with links to user-facing services.
 
 ## Quick Start
@@ -83,12 +87,12 @@ It is intentionally only a link page:
 - no proxying
 - no admin actions
 
-By default, every service binds to `127.0.0.1`. For access from another device over Tailscale, set these values in `.env` to the host machine's Tailscale IP:
+By default, every service binds to `127.0.0.1`. For access from another device over Tailscale, bind the user-facing services to all host interfaces:
 
 ```env
-PORTAL_BIND_ADDR=100.x.y.z
-OPENWEBUI_BIND_ADDR=100.x.y.z
-SEARXNG_BIND_ADDR=100.x.y.z
+PORTAL_BIND_ADDR=0.0.0.0
+OPENWEBUI_BIND_ADDR=0.0.0.0
+SEARXNG_BIND_ADDR=0.0.0.0
 ```
 
 Then open:
@@ -99,9 +103,24 @@ http://100.x.y.z:3010
 
 The launcher supports `{host}` in `portal/services.json`, so service buttons automatically use the hostname or Tailscale IP used to open the launcher.
 
+### Headscale Migration Notes
+
+This stack does not depend on Tailscale directly. Tailscale is only the host network layer used to reach Docker-published service ports such as `portal`, `openwebui`, and `searxng`.
+
+If you ever switch this access path to Headscale, plan the network/control-plane migration first:
+
+- Headscale needs a public HTTPS endpoint that phones and other devices can reach before they join the VPN.
+- If Headscale runs on this Mac, the Mac must be online for devices to log in or re-register.
+- VPN IPs, MagicDNS names, bookmarks, and mobile shortcuts might change.
+- A hard switch creates downtime and is harder to roll back than a pilot.
+- Headscale adds ops work: TLS, auth or preauth keys, DB/config backups, upgrades, and logs.
+- Cloudflare Tunnel is usually easier than router port forwarding, but it adds a Cloudflare dependency and trust boundary.
+
+Recommendation: test Headscale as a separate pilot first. Do not hard-switch the main access path until mobile access, portal links, and rollback are verified.
+
 ## Model Routing
 
-OpenWebUI talks only to the local pipeline:
+Default mode: OpenWebUI talks only to the local pipeline:
 
 ```text
 OPENAI_API_BASE_URL=http://pipeline:8000/v1
@@ -117,6 +136,14 @@ The pipeline exposes one user-facing model, `assistant`, and calls LiteLLM's int
 Change the provider model behind each alias in `.env`. Keep the alias names stable so future local 12B/Q3-Q4 models can replace API models without changing OpenWebUI usage.
 
 The old skill pipe functions are intentionally removed from OpenWebUI's `function` table at startup. Do not re-add them to make skills visible in Conduit; they show up as separate models and clutter the picker. The intended model surface is `assistant` only, except for user-created admin models such as `arena-model`.
+
+Hermes-primary mode: run Hermes outside Docker with the `openwebui` profile at `HERMES_HOME=/Users/bas/.hermes/profiles/openwebui`, enable its API server on `127.0.0.1:8642`, then start OpenWebUI with the override:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.hermes.yml up -d portal litellm searxng pipeline openwebui
+```
+
+In this mode OpenWebUI uses Hermes as the default `hermes-agent` model and keeps the pipeline `assistant` model visible for rollback. The Hermes profile is for learning from normal chat, research, preferences, and repeated workflows; keep terminal, file, process, patch, Docker/local shell, broad MCP, code-execution, and cron toolsets disabled unless you intentionally promote the profile to machine-control use. Hermes can use the existing LiteLLM gateway as its custom provider (`http://127.0.0.1:4000/v1`, model `assistant`) so provider keys stay centralized in this stack.
 
 ## Skill Packs
 
@@ -137,6 +164,16 @@ Two ways to use a skill:
 2. **Type one or more `@<skillname>` prefixes in the chat input.** Example: `@architect @skeptical-research compare these options`. The pipeline strips the prefixes and loads those skill packs.
 
 If you don't prefix or enable a native skill, the pipeline classifier picks one to three skill packs. Adding a new skill: drop a new `.md` in `prompts/skills/`, then update the label set in `pipeline/app.py` (`VALID_SKILLS` + the classifier system prompt in `classify_intent`) and the `SKILLS` list in `openwebui/seed_skills.py`.
+
+Native OpenWebUI skill rows carry origin tags in `meta.tags`:
+
+| Origin tag | Meaning |
+|------------|---------|
+| `imported` | Skill prompt imported or adapted from another repo/source. Default for existing skills. |
+| `admin-written` | Skill prompt written by the local admin. Currently used for `skeptical-research`. |
+| `ai-admin-written` | Skill prompt written by Hermes/AI on behalf of the local admin. Use this for future Hermes-authored skills. |
+
+When adding a new skill from another repository, treat it as `imported` by default, but ask the user to confirm the origin if it is not obvious.
 
 ### Conduit and Native Skills
 
@@ -189,6 +226,7 @@ The prompt templates are in `prompts/`.
 | Service | Role | User-facing |
 |---------|------|-------------|
 | `openwebui` | Chat UI, auth, native skills, web search UI, chat history | Yes, port `OPENWEBUI_PORT` |
+| external Hermes Agent | Optional primary learning-chat agent, memory, skills, selected safe tools | Via OpenWebUI |
 | `pipeline` | OpenAI-compatible gateway for `assistant`, skill routing, verifier, compaction | No direct UI |
 | `litellm` | Provider gateway for `assistant`, `classifier`, `verifier` aliases | No direct UI |
 | `searxng` | Local metasearch backend for OpenWebUI web search | Optional, port `SEARXNG_PORT` |
@@ -199,7 +237,7 @@ The prompt templates are in `prompts/`.
 
 The exporter:
 
-- reads `GET /api/v1/chats/export`
+- reads `GET /api/v1/chats/all/db`
 - extracts only durable note candidates
 - redacts secret-looking values
 - skips highly sensitive content such as private keys
@@ -262,6 +300,15 @@ PY
 ```
 
 Expected shape: `/api/v1/functions/` is `0`, `/api/v1/skills/` is `10`, and `/api/models` includes `assistant` plus any manually created admin models.
+
+Hermes API, when using Hermes-primary mode:
+
+```bash
+curl http://127.0.0.1:8642/health
+curl http://127.0.0.1:8642/v1/models
+```
+
+Expected Hermes-primary model shape: `/api/models` includes `hermes-agent` and `assistant`, and new chats default to `hermes-agent`.
 
 SearXNG JSON search:
 
