@@ -21,6 +21,7 @@ Manual usage:
   docker compose exec openwebui python /app/seed_user.py
 """
 
+import json
 import os
 import sqlite3
 import sys
@@ -42,6 +43,7 @@ API_KEY = os.environ.get(
     "OPENWEBUI_AUTH_KEY",
     os.environ.get("LITELLM_MASTER_KEY", ""),
 )
+DEFAULT_WEB_SEARCH = os.environ.get("OPENWEBUI_DEFAULT_WEB_SEARCH", "always")
 
 
 def _wait_for_user_table() -> bool:
@@ -157,6 +159,36 @@ def _ensure_api_key(conn: sqlite3.Connection, user_id: str) -> None:
     print(f"  inserted API key for user {user_id}")
 
 
+def _ensure_user_settings(conn: sqlite3.Connection, user_id: str) -> None:
+    """Seed local UI defaults without overwriting unrelated user settings."""
+    if DEFAULT_WEB_SEARCH not in {"always", "never", ""}:
+        print(
+            "OPENWEBUI_DEFAULT_WEB_SEARCH must be 'always', 'never', or empty; "
+            "skipping web search default.",
+            file=sys.stderr,
+        )
+        return
+    if not DEFAULT_WEB_SEARCH:
+        return
+
+    c = conn.cursor()
+    c.execute("SELECT settings FROM `user` WHERE id=?", (user_id,))
+    row = c.fetchone()
+    settings = json.loads(row[0] or "{}") if row else {}
+    if settings.get("webSearch") == DEFAULT_WEB_SEARCH:
+        print(f"  web search default already {DEFAULT_WEB_SEARCH}")
+        return
+
+    settings["webSearch"] = DEFAULT_WEB_SEARCH
+    now = int(time.time())
+    c.execute(
+        "UPDATE `user` SET settings=?, updated_at=? WHERE id=?",
+        (json.dumps(settings, separators=(",", ":")), now, user_id),
+    )
+    conn.commit()
+    print(f"  set web search default -> {DEFAULT_WEB_SEARCH}")
+
+
 def main() -> int:
     if not _wait_for_user_table():
         print("user/auth/api_key tables never appeared.", file=sys.stderr)
@@ -166,6 +198,7 @@ def main() -> int:
     try:
         user_id = _ensure_admin(conn)
         _ensure_api_key(conn, user_id)
+        _ensure_user_settings(conn, user_id)
     finally:
         conn.close()
     print("done")

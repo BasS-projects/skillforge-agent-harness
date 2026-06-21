@@ -398,6 +398,30 @@ def _github_headers() -> dict[str, str] | None:
     return None
 
 
+async def _github_json(
+    client: httpx.AsyncClient,
+    url: str,
+) -> tuple[Any | None, str | None, int]:
+    """Fetch a bounded GitHub API JSON response without text truncation."""
+    try:
+        resp = await client.get(
+            url,
+            headers=_github_headers(),
+            timeout=LINK_READER_TIMEOUT_SECONDS,
+            follow_redirects=True,
+        )
+        content = await resp.aread()
+        bytes_read = len(content)
+        if bytes_read > LINK_READER_MAX_BYTES_PER_SOURCE:
+            return None, "response too large", bytes_read
+        resp.raise_for_status()
+        return resp.json(), None, bytes_read
+    except httpx.HTTPStatusError as exc:
+        return None, f"http {exc.response.status_code}", len(exc.response.content)
+    except Exception as exc:
+        return None, str(exc), 0
+
+
 async def _github_repo(
     client: httpx.AsyncClient,
     owner: str,
@@ -427,12 +451,12 @@ async def _github_repo(
 
     # Tree JSON: /repos/<owner>/<repo>/contents/?ref=HEAD
     tree_url = f"https://api.github.com/repos/{owner}/{repo}/contents/?ref={head_ref}"
-    tree_result = await fetch_url(client, tree_url, extra_headers=_github_headers())
-    if not tree_result.ok:
+    items, tree_error, tree_bytes = await _github_json(client, tree_url)
+    if tree_error:
         # If we at least got a README, surface it with a heads-up. Otherwise
         # the API failure is the dominant error.
         if readme_text is not None:
-            text = readme_text + "\n\n[Tree unavailable: " + tree_result.failure_reason + "]"
+            text = readme_text + "\n\n[Tree unavailable: " + tree_error + "]"
             return SourceResult(
                 url=original_url,
                 title=f"{owner}/{repo}",
@@ -440,23 +464,21 @@ async def _github_repo(
                 content_type="text/markdown",
                 ok=True,
                 failure_reason=None,
-                bytes_read=tree_result.bytes_read,
+                bytes_read=tree_bytes,
             )
         return SourceResult(
             url=original_url,
             title=f"{owner}/{repo}",
             text="",
-            content_type=tree_result.content_type,
+            content_type="application/json",
             ok=False,
-            failure_reason=tree_result.failure_reason or "github api unavailable",
-            bytes_read=tree_result.bytes_read,
+            failure_reason=tree_error or "github api unavailable",
+            bytes_read=tree_bytes,
         )
 
-    try:
-        items = json.loads(tree_result.text)
-    except (ValueError, TypeError) as exc:
+    if not isinstance(items, list):
         # Bad JSON from the API — degrade to README-only.
-        log.warning("github tree JSON decode failed for %s/%s: %s", owner, repo, exc)
+        log.warning("github tree JSON shape unexpected for %s/%s", owner, repo)
         if readme_text is not None:
             return SourceResult(
                 url=original_url,
@@ -465,16 +487,16 @@ async def _github_repo(
                 content_type="text/markdown",
                 ok=True,
                 failure_reason=None,
-                bytes_read=tree_result.bytes_read,
+                bytes_read=tree_bytes,
             )
         return SourceResult(
             url=original_url,
             title=f"{owner}/{repo}",
             text="",
-            content_type=tree_result.content_type,
+            content_type="application/json",
             ok=False,
-            failure_reason="github tree JSON decode failed",
-            bytes_read=tree_result.bytes_read,
+            failure_reason="github tree JSON shape unexpected",
+            bytes_read=tree_bytes,
         )
 
     tree_summary = _format_tree(items)
@@ -490,7 +512,7 @@ async def _github_repo(
         content_type="text/markdown",
         ok=True,
         failure_reason=None,
-        bytes_read=tree_result.bytes_read,
+        bytes_read=tree_bytes,
     )
 
 

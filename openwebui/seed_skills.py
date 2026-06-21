@@ -35,6 +35,16 @@ SKILLS = [
     ("general", "General", "Default behavior, no overlay."),
 ]
 
+DEFAULT_ORIGIN_TAG = "imported"
+SKILL_ORIGIN_TAGS = {
+    "skeptical-research": "admin-written",
+}
+
+
+def skill_meta(skill_id: str) -> str:
+    origin_tag = SKILL_ORIGIN_TAGS.get(skill_id, DEFAULT_ORIGIN_TAG)
+    return json.dumps({"tags": ["pipeline-skill", origin_tag]})
+
 
 def wait_for_table() -> bool:
     deadline = time.time() + WAIT_SECONDS
@@ -90,7 +100,7 @@ def main() -> int:
                 "---\n\n"
                 f"{prompt}"
             )
-            meta = json.dumps({"tags": ["pipeline-skill"]})
+            meta = skill_meta(skill_id)
             cursor.execute(
                 "DELETE FROM skill WHERE id=?",
                 (skill_id,),

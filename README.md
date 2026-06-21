@@ -8,7 +8,7 @@ OpenWebUI also uses local SearXNG for web search. The pipeline provides the sing
 
 The pipeline also reads URLs the user pastes into a message, fetches them with bounded timeouts/bytes, and injects source context into the assistant call. See [Free Self-Hosted Link Reader](docs/link-reader.md).
 
-Optional Hermes-primary mode makes Hermes Agent the normal chat model behind OpenWebUI while keeping the pipeline `assistant` as a fallback. See [Hermes Primary Learning Chat Agent](docs/hermes-primary-agent.md).
+Optional Hermes-primary mode makes Hermes Agent the default model behind OpenWebUI, but still routes through the pipeline so pasted URLs, GitHub repos, skills, compaction, and verifier tags work. The pipeline `assistant` remains available as a fallback. See [Hermes Primary Learning Chat Agent](docs/hermes-primary-agent.md).
 
 The optional service launcher is a static page with links to user-facing services.
 
@@ -32,6 +32,13 @@ The optional service launcher is a static page with links to user-facing service
 
    ```bash
    docker compose up -d portal litellm searxng openwebui
+   ```
+
+   To also start the Tailscale container with the stack, set
+   `TAILSCALE_AUTHKEY` in `.env`, then include `tailscale`:
+
+   ```bash
+   docker compose up -d portal litellm searxng openwebui tailscale
    ```
 
 4. Open the launcher:
@@ -103,9 +110,34 @@ http://100.x.y.z:3010
 
 The launcher supports `{host}` in `portal/services.json`, so service buttons automatically use the hostname or Tailscale IP used to open the launcher.
 
+### Tailscale Container
+
+The optional `tailscale` compose service joins this stack to your tailnet when
+`TAILSCALE_AUTHKEY` is set. It persists node state in the `tailscale-state`
+Docker volume and serves:
+
+```text
+portal:    http://<tailscale-hostname>:3010
+openwebui: http://<tailscale-hostname>:3000
+searxng:   http://<tailscale-hostname>:18084
+```
+
+Use a reusable ephemeral auth key from the Tailscale admin console. If
+`TAILSCALE_AUTHKEY` is blank, the container starts but cannot join a tailnet.
+
+## Web Search Default
+
+OpenWebUI's backend web-search feature is enabled with SearXNG. This stack also
+seeds the admin user's UI setting `webSearch=always`, so new chats start with
+web search enabled. The visible chat toggle is also enabled through
+`DEFAULT_MODEL_METADATA.defaultFeatureIds=["web_search"]`; without that metadata
+the backend setting can be true while the UI globe still appears off. The
+per-chat toggle still works: if the user turns web search off before sending,
+OpenWebUI sends that chat request with web search off.
+
 ### Headscale Migration Notes
 
-This stack does not depend on Tailscale directly. Tailscale is only the host network layer used to reach Docker-published service ports such as `portal`, `openwebui`, and `searxng`.
+The core stack does not require Tailscale. Tailscale is only the network layer used to reach Docker-published service ports such as `portal`, `openwebui`, and `searxng`; it can run on the host or through the optional `tailscale` compose service above.
 
 If you ever switch this access path to Headscale, plan the network/control-plane migration first:
 
@@ -143,7 +175,7 @@ Hermes-primary mode: run Hermes outside Docker with the `openwebui` profile at `
 docker compose -f docker-compose.yml -f docker-compose.hermes.yml up -d portal litellm searxng pipeline openwebui
 ```
 
-In this mode OpenWebUI uses Hermes as the default `hermes-agent` model and keeps the pipeline `assistant` model visible for rollback. The Hermes profile is for learning from normal chat, research, preferences, and repeated workflows; keep terminal, file, process, patch, Docker/local shell, broad MCP, code-execution, and cron toolsets disabled unless you intentionally promote the profile to machine-control use. Hermes can use the existing LiteLLM gateway as its custom provider (`http://127.0.0.1:4000/v1`, model `assistant`) so provider keys stay centralized in this stack.
+In this mode OpenWebUI still talks only to `http://pipeline:8000/v1`. The pipeline exposes `hermes-agent` and `assistant`; requests for `hermes-agent` are enriched by the pipeline first, then forwarded to the Hermes API server on `127.0.0.1:8642` via `host.docker.internal`. The Hermes profile is for learning from normal chat, research, preferences, and repeated workflows; keep terminal, file, process, patch, Docker/local shell, broad MCP, code-execution, and cron toolsets disabled unless you intentionally promote the profile to machine-control use. Hermes can use the existing LiteLLM gateway as its custom provider (`http://127.0.0.1:4000/v1`, model `assistant`) so provider keys stay centralized in this stack.
 
 ## Skill Packs
 
