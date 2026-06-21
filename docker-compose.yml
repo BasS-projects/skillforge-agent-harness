@@ -23,6 +23,9 @@ services:
     environment:
       LITELLM_BASE: http://litellm:4000/v1
       LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:-sk-change-me-local-litellm}
+      HERMES_BASE: ${HERMES_OPENAI_API_BASE_URL:-http://host.docker.internal:8642/v1}
+      HERMES_API_SERVER_KEY: ${HERMES_API_SERVER_KEY:-sk-change-me-hermes}
+      HERMES_MODEL: ${HERMES_DEFAULT_MODEL:-hermes-agent}
       LITELLM_ASSISTANT_DISPLAY_NAME: ${LITELLM_ASSISTANT_DISPLAY_NAME:-}
       COMPACT_THRESHOLD_TOKENS: ${COMPACT_THRESHOLD_TOKENS:-6000}
       COMPACT_RECENT_TURNS: ${COMPACT_RECENT_TURNS:-6}
@@ -47,6 +50,8 @@ services:
       - ./prompts:/app/prompts:ro
     depends_on:
       - litellm
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     restart: unless-stopped
 
   portal:
@@ -65,6 +70,34 @@ services:
       - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
     ports:
       - "${SEARXNG_BIND_ADDR:-127.0.0.1}:${SEARXNG_PORT:-8080}:8080"
+    restart: unless-stopped
+
+  tailscale:
+    image: tailscale/tailscale:stable
+    hostname: ${TAILSCALE_HOSTNAME:-custom-chatbot}
+    environment:
+      TS_AUTHKEY: ${TAILSCALE_AUTHKEY:-}
+      TS_HOSTNAME: ${TAILSCALE_HOSTNAME:-custom-chatbot}
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "false"
+      TAILSCALE_AUTHKEY: ${TAILSCALE_AUTHKEY:-}
+      TAILSCALE_SERVE: ${TAILSCALE_SERVE:-true}
+      TAILSCALE_PORTAL_PORT: ${TAILSCALE_PORTAL_PORT:-3010}
+      TAILSCALE_OPENWEBUI_PORT: ${TAILSCALE_OPENWEBUI_PORT:-3000}
+      TAILSCALE_SEARXNG_PORT: ${TAILSCALE_SEARXNG_PORT:-18084}
+    volumes:
+      - tailscale-state:/var/lib/tailscale
+      - ./tailscale/serve.sh:/app/serve.sh:ro
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    command: ["/bin/sh", "/app/serve.sh"]
+    depends_on:
+      - portal
+      - openwebui
+      - searxng
     restart: unless-stopped
 
   openwebui:
@@ -99,6 +132,12 @@ services:
       # every container start, invalidating all live session cookies after a
       # `docker compose build` — the user gets logged out on every rebuild.
       WEBUI_SECRET_KEY: ${WEBUI_SECRET_KEY:-}
+      # OpenWebUI reads this user setting as "turn web search on by default".
+      # Per-chat manual toggle-off still wins for that chat request.
+      OPENWEBUI_DEFAULT_WEB_SEARCH: ${OPENWEBUI_DEFAULT_WEB_SEARCH:-always}
+      # OpenWebUI's visible chat toggle is driven by model metadata. Mark
+      # web_search as a default feature so new chats open with the globe on.
+      DEFAULT_MODEL_METADATA: '{"capabilities":{"web_search":true},"defaultFeatureIds":["web_search"]}'
       ENABLE_OLLAMA_API: "false"
       ENABLE_WEB_SEARCH: "True"
       WEB_SEARCH_ENGINE: searxng
@@ -158,3 +197,4 @@ services:
 volumes:
   openwebui-data:
   km-exporter-state:
+  tailscale-state:

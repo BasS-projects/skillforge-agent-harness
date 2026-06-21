@@ -28,6 +28,9 @@ log = logging.getLogger("pipeline")
 LITELLM_BASE = os.environ.get("LITELLM_BASE", "http://litellm:4000/v1")
 LITELLM_KEY = os.environ.get("LITELLM_MASTER_KEY", "")
 PIPELINE_KEY = os.environ.get("LITELLM_MASTER_KEY", "")  # OpenWebUI sends the same key
+HERMES_BASE = os.environ.get("HERMES_BASE", "http://host.docker.internal:8642/v1")
+HERMES_KEY = os.environ.get("HERMES_API_SERVER_KEY", "")
+HERMES_MODEL = os.environ.get("HERMES_MODEL", "hermes-agent")
 
 ASSISTANT_MODEL = "assistant"
 CLASSIFIER_MODEL = "classifier"
@@ -295,14 +298,26 @@ def format_retrieved_sources(results: list[link_reader.SourceResult]) -> str:
 # --- Main call --------------------------------------------------------------
 
 async def call_assistant(
-    messages: list[dict[str, Any]], system_prompt: str, client: httpx.AsyncClient
+    requested_model: str,
+    messages: list[dict[str, Any]],
+    system_prompt: str,
+    client: httpx.AsyncClient,
 ) -> str:
     payload_messages = [{"role": "system", "content": system_prompt}] + messages
+    if requested_model == HERMES_MODEL:
+        base = HERMES_BASE
+        key = HERMES_KEY
+        upstream_model = HERMES_MODEL
+    else:
+        base = LITELLM_BASE
+        key = LITELLM_KEY
+        upstream_model = ASSISTANT_MODEL
+
     resp = await client.post(
-        f"{LITELLM_BASE}/chat/completions",
-        headers={"Authorization": f"Bearer {LITELLM_KEY}"},
+        f"{base}/chat/completions",
+        headers={"Authorization": f"Bearer {key}"},
         json={
-            "model": ASSISTANT_MODEL,
+            "model": upstream_model,
             "messages": payload_messages,
             "stream": False,
         },
@@ -466,11 +481,16 @@ async def health() -> dict[str, str]:
 
 @app.get("/v1/models")
 async def list_models() -> dict[str, Any]:
-    # Reflect what the user should see. Pipeline only serves 'assistant' to
-    # OpenWebUI; classifier + verifier are internal.
+    # Reflect what the user should see. Classifier + verifier stay internal.
     return {
         "object": "list",
         "data": [
+            {
+                "id": HERMES_MODEL,
+                "name": HERMES_MODEL,
+                "object": "model",
+                "owned_by": "pipeline-hermes",
+            },
             {
                 "id": ASSISTANT_MODEL,
                 "name": ASSISTANT_DISPLAY_NAME,
@@ -493,6 +513,9 @@ async def chat_completions(request: Request) -> JSONResponse:
     messages = payload.get("messages") or []
     if not messages:
         raise HTTPException(status_code=400, detail="messages required")
+    requested_model = payload.get("model") or ASSISTANT_MODEL
+    if requested_model not in {ASSISTANT_MODEL, HERMES_MODEL}:
+        raise HTTPException(status_code=404, detail="model not found")
 
     user_msg_full = last_user_message(messages)
     verifier_enabled = read_verifier_toggle(payload)
@@ -575,7 +598,7 @@ async def chat_completions(request: Request) -> JSONResponse:
             messages = [{"role": "system", "content": sources_text}, *messages]
 
         try:
-            answer = await call_assistant(messages, system_prompt, client)
+            answer = await call_assistant(requested_model, messages, system_prompt, client)
         except httpx.HTTPStatusError as exc:
             log.error("assistant call failed: %s %s", exc.response.status_code, exc.response.text[:200])
             raise HTTPException(status_code=502, detail="upstream assistant error") from exc
@@ -604,7 +627,7 @@ async def chat_completions(request: Request) -> JSONResponse:
         "id": f"chatcmpl-pipeline-{int(time.time() * 1000)}",
         "object": "chat.completion",
         "created": int(time.time()),
-        "model": ASSISTANT_MODEL,
+        "model": requested_model,
         "choices": [
             {
                 "index": 0,

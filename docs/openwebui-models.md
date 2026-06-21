@@ -30,6 +30,8 @@ Expected OpenWebUI surface:
 /api/models        -> assistant plus any manual admin models
 ```
 
+Each seeded native skill has `pipeline-skill` plus one origin tag in `meta.tags`. Existing repo-sourced skills are tagged `imported`, `skeptical-research` is tagged `admin-written`, and future Hermes/AI-authored admin skills should be tagged `ai-admin-written`.
+
 Conduit uses OpenWebUI as an OpenAI-compatible chat server and does not render OpenWebUI's native skill picker. In Conduit, call skills with text prefixes, for example:
 
 ```text

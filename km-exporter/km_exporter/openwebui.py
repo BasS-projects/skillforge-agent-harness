@@ -21,7 +21,7 @@ class OpenWebUIClient:
 
     def export_chats(self) -> Any:
         response = requests.get(
-            f"{self.base_url}/api/v1/chats/export",
+            f"{self.base_url}/api/v1/chats/all/db",
             headers=self.headers,
             timeout=self.timeout,
         )
