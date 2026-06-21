@@ -100,15 +100,6 @@ _URL_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 _TRAILING_PUNCT = ".,);]'"
 
 
-def _looks_like_url(candidate: str) -> bool:
-    """True if `candidate` parses as a URL with an http(s) scheme + host."""
-    try:
-        parsed = urlparse(candidate)
-    except ValueError:
-        return False
-    if parsed.scheme not in ("http", "https"):
-        return False
-    return bool(parsed.netloc)
 
 
 def _strip_trailing_punct(url: str) -> str:
@@ -123,8 +114,7 @@ def _strip_trailing_punct(url: str) -> str:
     """
     while url and url[-1] in _TRAILING_PUNCT:
         trimmed = url[:-1]
-        if not _looks_like_url(trimmed):
-            break
+
         # Stop if removing a ')' would leave an unmatched '('. The ')' is then
         # part of the URL, not surrounding prose.
         if url[-1] == ")" and trimmed.count("(") > trimmed.count(")"):
@@ -149,8 +139,7 @@ def extract_urls(text: str, max_urls: int) -> list[str]:
         if len(out) >= max_urls:
             break
         candidate = _strip_trailing_punct(match.group(0))
-        if not _looks_like_url(candidate):
-            continue
+
         if candidate in seen:
             continue
         seen.add(candidate)
@@ -311,13 +300,7 @@ _GH_HOSTS = frozenset({"github.com", "www.github.com", "raw.githubusercontent.co
 
 def _is_github_url(url: str) -> bool:
     """True for github.com / www.github.com / raw.githubusercontent.com URLs."""
-    try:
-        parsed = urlparse(url)
-    except ValueError:
-        return False
-    if parsed.scheme not in ("http", "https"):
-        return False
-    return parsed.netloc.lower() in _GH_HOSTS
+    return urlparse(url).netloc.lower() in _GH_HOSTS
 
 
 def _parse_github_repo_url(url: str) -> tuple[str, str, str | None] | None:
@@ -656,17 +639,7 @@ async def fetch_url(
                     )
                 chunks.append(chunk)
             body = b"".join(chunks)
-    except httpx.TimeoutException as exc:
-        return SourceResult(
-            url=url,
-            title=None,
-            text="",
-            content_type="",
-            ok=False,
-            failure_reason=f"fetch failed: {exc}",
-            bytes_read=0,
-        )
-    except httpx.HTTPError as exc:
+    except (httpx.TimeoutException, httpx.HTTPError) as exc:
         return SourceResult(
             url=url,
             title=None,
