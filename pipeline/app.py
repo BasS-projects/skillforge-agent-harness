@@ -315,10 +315,7 @@ async def call_assistant(
 # --- Request handling -------------------------------------------------------
 
 def last_user_message(messages: list[dict[str, Any]]) -> str:
-    for msg in reversed(messages):
-        if msg.get("role") == "user":
-            return msg.get("content") or ""
-    return ""
+    return next((m.get("content") or "" for m in reversed(messages) if m.get("role") == "user"), "")
 
 
 def strip_messages_prefix(messages: list[dict[str, Any]], prefix_to_strip: str) -> list[dict[str, Any]]:
