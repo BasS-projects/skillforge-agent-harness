@@ -21,7 +21,7 @@ km-exporter -> OpenWebUI export API -> Obsidian vault
 
 | Path | Purpose |
 |------|---------|
-| `docker-compose.yml` | Defines `litellm`, `pipeline`, `openwebui`, `searxng`, `portal`, and `km-exporter`; mounts prompts and seed scripts into containers. |
+| `docker-compose.yml` | Defines `litellm`, `pipeline`, `openwebui`, `searxng`, `portal`, `km-exporter`, and `reranker`; mounts prompts and seed scripts into containers. |
 | `docker-compose.hermes.yml` | Optional compose override that makes `hermes-agent` the default OpenWebUI model while keeping OpenWebUI routed through the pipeline. |
 | `.env.example` | Environment contract for ports, Tailscale bind addresses, provider keys, model aliases, auth, compaction, and KM exporter settings. |
 | `README.md` | Operator guide: quick start, auth, Conduit limitations, skills, services, smoke checks. |
@@ -34,6 +34,7 @@ km-exporter -> OpenWebUI export API -> Obsidian vault
 | Path | Purpose |
 |------|---------|
 | `pipeline/app.py` | FastAPI OpenAI-compatible service. Exposes `/v1/models` with `hermes-agent` and `assistant`, and `/v1/chat/completions`. Handles auth, link reading, skill selection, classifier fallback, verifier tags, token estimates, compaction, and Hermes forwarding. |
+| `pipeline/search_rag.py` | Pipeline-owned search orchestration, candidate normalization, heuristic pre-rank, deep-fetch orchestration, optional reranking. |
 | `pipeline/Dockerfile` | Builds the pipeline service image with `uvicorn`. |
 | `pipeline/requirements.txt` | Runtime Python dependencies for the pipeline. |
 
@@ -121,6 +122,13 @@ skill rows: 10
 | `portal/app.js` | Loads `portal/services.json`, resolves `{host}`, renders service cards. |
 | `portal/services.json` | User-facing links for OpenWebUI and SearXNG. |
 | `portal/styles.css` | Static launcher styling. |
+
+## Reranker
+
+| Path | Purpose |
+|------|---------|
+| `reranker/app.py` | Optional reranker sidecar service using a cross-encoder model to score relevance. |
+| `reranker/Dockerfile` | Builds the reranker service image. |
 
 ## KM Exporter
 

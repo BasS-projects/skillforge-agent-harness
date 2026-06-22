@@ -2,7 +2,7 @@
 
 ## Summary
 
-Use Feynman as a research backend for the local OpenWebUI stack, with alphaXiv for paper research and repo-local SearXNG for web search. Do not use Exa, Perplexity, Gemini, Modal, or RunPod.
+Use Feynman as a research backend for the local OpenWebUI stack, with repo-local SearXNG for web search. Do not use alphaXiv, Exa, Perplexity, Gemini, Modal, or RunPod.
 
 The target path is:
 
@@ -10,7 +10,6 @@ The target path is:
 OpenWebUI -> pipeline -> Feynman research backend -> LiteLLM/local model
                                       |
                                       +-> SearXNG for web search
-                                      +-> alphaXiv for paper/source research
 ```
 
 ## Prerequisites
@@ -24,15 +23,16 @@ OpenWebUI -> pipeline -> Feynman research backend -> LiteLLM/local model
   - Docker URL: `http://searxng:8080/search`
   - JSON output must stay enabled in `searxng/settings.yml`.
 
-- alphaXiv is the only required external account/auth setup.
-  - Run `feynman alpha login`.
-  - Needs network access to alphaXiv, arXiv, GitHub, and cited source URLs.
+- No external research account is required.
+  - Do not run `feynman alpha login`.
+  - Paper/source discovery should use SearXNG web search and direct public URLs only.
 
 - Hugging Face token is optional.
   - Public metadata and small public files can work without a token.
   - Use `HF_TOKEN` or `HUGGINGFACE_HUB_TOKEN` only for gated/private repos or rate-limit relief.
 
 - Not required:
+  - alphaXiv account/login
   - `EXA_API_KEY`
   - `PERPLEXITY_API_KEY`
   - `GEMINI_API_KEY`
@@ -65,10 +65,10 @@ OpenWebUI -> pipeline -> Feynman research backend -> LiteLLM/local model
 - Verify SearXNG JSON search works for English and Thai queries.
 - Verify Feynman doctor/status shows:
   - model configured through LiteLLM
-  - alphaXiv configured
   - web search provider set to SearXNG
 - Run one deep research query and confirm source URLs appear.
-- Run one paper/literature query and confirm alphaXiv tools work.
+- Run one paper/literature query and confirm public source URLs appear through SearXNG.
+- Confirm no alphaXiv account/login is needed.
 - Confirm no Exa, Perplexity, Gemini, Modal, or RunPod credentials are needed.
 
 ## Assumptions
@@ -76,5 +76,4 @@ OpenWebUI -> pipeline -> Feynman research backend -> LiteLLM/local model
 - Feynman runs as a sidecar/backend rather than being embedded directly in the Python pipeline process.
 - Existing LiteLLM remains the model provider.
 - Existing SearXNG remains the only web search provider.
-- alphaXiv login is acceptable as the only required external account setup.
 - Hugging Face auth remains optional.

@@ -46,10 +46,26 @@ services:
       LINK_READER_FALLBACK_SEARCH_ENABLED: ${LINK_READER_FALLBACK_SEARCH_ENABLED:-True}
       SEARXNG_TIMEOUT_SECONDS: ${SEARXNG_TIMEOUT_SECONDS:-10}
       LINK_READER_SEARXNG_MAX_RESULTS: ${LINK_READER_SEARXNG_MAX_RESULTS:-5}
+      # Pipeline-owned search/RAG
+      SEARCH_RAG_ENABLED: ${SEARCH_RAG_ENABLED:-True}
+      SEARCH_RAG_MAX_QUERIES: ${SEARCH_RAG_MAX_QUERIES:-2}
+      SEARCH_RAG_MAX_RESULTS: ${SEARCH_RAG_MAX_RESULTS:-10}
+      SEARCH_RAG_FETCH_TOP_N: ${SEARCH_RAG_FETCH_TOP_N:-8}
+      SEARCH_RAG_KEEP_K: ${SEARCH_RAG_KEEP_K:-4}
+      SEARCH_RAG_TIME_RANGE: ${SEARCH_RAG_TIME_RANGE:-month}
+      SEARCH_RAG_TIMEOUT_SECONDS: ${SEARCH_RAG_TIMEOUT_SECONDS:-15}
+      RERANKER_ENABLED: ${RERANKER_ENABLED:-False}
+      RERANKER_URL: ${RERANKER_URL:-http://reranker:8000/rerank}
+      RERANKER_TIMEOUT_SECONDS: ${RERANKER_TIMEOUT_SECONDS:-10}
+      RERANKER_TOP_N: ${RERANKER_TOP_N:-8}
+      RERANKER_KEEP_K: ${RERANKER_KEEP_K:-4}
+      FEYNMAN_API_BASE: ${FEYNMAN_API_BASE:-http://feynman:8000}
+      FEYNMAN_TIMEOUT_SECONDS: ${FEYNMAN_TIMEOUT_SECONDS:-90}
     volumes:
       - ./prompts:/app/prompts:ro
     depends_on:
       - litellm
+      - feynman
     extra_hosts:
       - "host.docker.internal:host-gateway"
     restart: unless-stopped
@@ -194,7 +210,38 @@ services:
       - openwebui
     restart: unless-stopped
 
+  reranker:
+    build:
+      context: ./reranker
+    environment:
+      RERANKER_MODEL: ${RERANKER_MODEL:-BAAI/bge-reranker-base}
+    profiles:
+      - research
+    restart: unless-stopped
+
+  feynman:
+    build:
+      context: .
+      dockerfile: feynman/Dockerfile
+    environment:
+      FEYNMAN_SKIP_VERSION_CHECK: 1
+      FEYNMAN_API_BASE: http://feynman:8000
+      FEYNMAN_HOME: /root
+      FEYNMAN_WEB_SEARCH_CONFIG: /root/.feynman/web-search.json
+      SEARXNG_BASE_URL: http://searxng:8080
+      OPENAI_API_BASE: http://litellm:4000/v1
+      OPENAI_BASE_URL: http://litellm:4000/v1
+      OPENAI_API_KEY: ${LITELLM_MASTER_KEY:-sk-change-me-local-litellm}
+      LITELLM_ASSISTANT_MODEL: ${LITELLM_ASSISTANT_MODEL:-openai/gpt-4o-mini}
+    volumes:
+      - feynman-data:/root/.feynman
+    depends_on:
+      - litellm
+      - searxng
+    restart: unless-stopped
+
 volumes:
   openwebui-data:
   km-exporter-state:
   tailscale-state:
+  feynman-data:

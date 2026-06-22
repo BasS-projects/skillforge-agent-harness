@@ -19,6 +19,7 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 import link_reader
+import search_rag
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("pipeline")
@@ -69,6 +70,7 @@ COMPACT_COMMAND_RE = re.compile(r"^/compact\b\s*(.*)$", re.IGNORECASE | re.DOTAL
 COMPACT_THRESHOLD_TOKENS = int(os.environ.get("COMPACT_THRESHOLD_TOKENS", "6000"))
 COMPACT_RECENT_TURNS = int(os.environ.get("COMPACT_RECENT_TURNS", "6"))
 COMPACT_MAX_SUMMARY_TOKENS = int(os.environ.get("COMPACT_MAX_SUMMARY_TOKENS", "600"))
+FEYNMAN_TIMEOUT_SECONDS = float(os.environ.get("FEYNMAN_TIMEOUT_SECONDS", "90"))
 
 
 # --- Prompt loading ---------------------------------------------------------
@@ -581,27 +583,67 @@ async def chat_completions(request: Request) -> JSONResponse:
         # Assistant call
         system_prompt = compose_system_prompt(skills)
         sources_text = ""
+        retrieval_bundle = None
+
+        # Direct URL reading (always runs if enabled)
+        direct_url_results = []
         if link_reader.LINK_READER_ENABLED:
             try:
-                results = await link_reader.fetch_sources(client, user_msg_stripped)
-                n_ok = sum(1 for r in results if r.ok)
-                log.info(
-                    "link_reader: fetched %d sources (n_ok=%d)", len(results), n_ok
-                )
-                sources_text = format_retrieved_sources(results)
+                direct_url_results = await link_reader.fetch_sources(client, user_msg_stripped)
+                n_ok = sum(1 for r in direct_url_results if r.ok)
+                log.info("link_reader: fetched %d sources (n_ok=%d)", len(direct_url_results), n_ok)
             except Exception as exc:
-                # Never let link-reader errors break the chat. Log and
-                # continue with no source injection.
                 log.warning("link_reader: fetch failed (%s); continuing without sources", exc)
+
+        # Pipeline-owned search/RAG (runs when skill or content triggers it)
+        if search_rag.SEARCH_RAG_ENABLED:
+            try:
+                retrieval_bundle = await search_rag.retrieve_for_message(
+                    client, user_msg_stripped, skills, direct_url_results,
+                )
+                if retrieval_bundle.context_text:
+                    sources_text = retrieval_bundle.context_text
+                    log.info(
+                        "search_rag: search=%s reranker=%s sources=%d stats=%s",
+                        retrieval_bundle.search_used,
+                        retrieval_bundle.reranker_status,
+                        retrieval_bundle.sources_count,
+                        retrieval_bundle.stats,
+                    )
+            except Exception as exc:
+                log.warning("search_rag: failed (%s); falling back to direct sources", exc)
+
+        # Fallback: if search_rag didn't produce context, use direct URL sources
+        if not sources_text and direct_url_results:
+            sources_text = format_retrieved_sources(direct_url_results)
 
         if sources_text:
             messages = [{"role": "system", "content": sources_text}, *messages]
 
-        try:
-            answer = await call_assistant(requested_model, messages, system_prompt, client)
-        except httpx.HTTPStatusError as exc:
-            log.error("assistant call failed: %s %s", exc.response.status_code, exc.response.text[:200])
-            raise HTTPException(status_code=502, detail="upstream assistant error") from exc
+        feynman_base = os.environ.get("FEYNMAN_API_BASE", "")
+        answer = None
+        if "deep-research" in skills and feynman_base:
+            log.info("delegating deep-research to feynman sidecar")
+            try:
+                feynman_resp = await client.post(
+                    f"{feynman_base}/deepresearch",
+                    json={"topic": user_msg_stripped},
+                    timeout=FEYNMAN_TIMEOUT_SECONDS,
+                )
+                feynman_resp.raise_for_status()
+                result_text = feynman_resp.json().get("result", "")
+                if result_text:
+                    answer = f"**Feynman Research Output:**\n\n{result_text}"
+            except Exception as e:
+                log.error("feynman sidecar failed: %s", e)
+                # fallback to normal path if feynman fails
+
+        if not answer:
+            try:
+                answer = await call_assistant(requested_model, messages, system_prompt, client)
+            except httpx.HTTPStatusError as exc:
+                log.error("assistant call failed: %s %s", exc.response.status_code, exc.response.text[:200])
+                raise HTTPException(status_code=502, detail="upstream assistant error") from exc
 
         # Verifier
         verdict = {"pass": True, "problems": [], "required_fix": ""}
@@ -610,7 +652,11 @@ async def chat_completions(request: Request) -> JSONResponse:
 
     # Tag: verdict · token count · auto-compact note
     verdict_tag = render_verdict_tag(verifier_enabled, verdict)
-    tag = f"{verdict_tag} · 📊 {format_token_count(tokens_in)}{auto_compacted_note}"
+    search_tag = ""
+    if retrieval_bundle is not None:
+        s_on = "on" if retrieval_bundle.search_used else "off"
+        search_tag = f" · search:{s_on} · sources:{retrieval_bundle.sources_count} · reranker:{retrieval_bundle.reranker_status}"
+    tag = f"{verdict_tag} · 📊 {format_token_count(tokens_in)}{search_tag}{auto_compacted_note}"
     duration_ms = int((time.perf_counter() - t0) * 1000)
     log.info(
         "skills=%s classifier=%s verifier=%s verifier_enabled=%s approx_in=%d duration_ms=%d tag=%s",
