@@ -2,12 +2,12 @@
 
 ## Status
 
-Core pipeline-owned search/RAG is fully implemented and validated.
+**Complete** — core pipeline-owned search/RAG is fully implemented, tested, and documented.
 
 - Implemented: `pipeline/search_rag.py`, `pipeline/app.py` wiring, `SEARCH_RAG_*` env defaults, direct URL result merging, source context assembly, response tags, and the optional `reranker` sidecar.
-- Verified: `uv run --project pipeline pytest pipeline/tests/` passes with 150 tests on 2026-06-23, closing out all validation gaps (reranker sidecar tests, full search parsing/ranking rules, mocked e2e integration, and verifier source rules).
+- Verified: `uv run --project pipeline pytest pipeline/tests/` passes with **150 tests** (2026-06-23). Validation gaps closed in commit `eef7c9e` — see `docs/search-rag-reranker-implementation-plan.md`.
 - Docs note: the design below is retained as the intended behavior.
-- Deviations from original plan: The `RERANKER_KEEP_K` config parameter was dropped in favor of using `RERANKER_TOP_N` for how many documents the reranker should return, and applying `SEARCH_RAG_KEEP_K` uniformly at the end of the context assembly phase for both heuristic and reranked paths.
+- Deviations from original plan: `RERANKER_KEEP_K` was dropped. Use `RERANKER_TOP_N` for reranker output size and `SEARCH_RAG_KEEP_K` uniformly at final selection for both heuristic and reranked paths.
 
 ## Summary
 
@@ -433,7 +433,6 @@ RERANKER_ENABLED=False
 RERANKER_URL=http://reranker:8000/rerank
 RERANKER_TIMEOUT_SECONDS=10
 RERANKER_TOP_N=8
-RERANKER_KEEP_K=4
 ```
 
 Docker behavior:
@@ -453,6 +452,8 @@ Recommended reranker default:
 - Treat `BAAI/bge-reranker-v2-m3` as an optional multilingual quality upgrade because it is heavier.
 
 ## Test Plan
+
+**Status: complete** — covered by `pipeline/tests/test_search_rag.py`, `pipeline/tests/test_e2e_search_rag.py`, `pipeline/tests/test_verifier.py`, and related link-reader tests. Run `uv run --project pipeline pytest pipeline/tests/`.
 
 ### Unit Tests
 
@@ -550,25 +551,21 @@ Fallback:
 
 ## Implementation Order
 
-1. Add this plan document only.
-2. Add search orchestration module without reranker.
-3. Wire pipeline-owned SearXNG search into `app.py`.
-4. Add source context assembly and metadata tags.
-5. Add tests for search decision, parsing, ranking, fetching fallback, and context assembly.
-6. Add optional reranker client code.
-7. Add optional reranker Docker sidecar behind a profile.
-8. Add reranker tests and fallback tests.
-9. Update README/CODEMAP/docs after behavior is verified.
+All steps complete (2026-06-23):
 
-## Open Decisions For Implementation
+1. ✅ Plan document.
+2. ✅ Search orchestration module (`pipeline/search_rag.py`).
+3. ✅ Pipeline-owned SearXNG wired into `app.py`.
+4. ✅ Source context assembly and metadata tags.
+5. ✅ Search decision, parsing, ranking, fetching fallback, and context assembly tests.
+6. ✅ Optional reranker client code.
+7. ✅ Optional reranker Docker sidecar behind `research` profile.
+8. ✅ Reranker and fallback tests.
+9. ✅ README/CODEMAP/docs updated.
 
-- Which exact CPU reranker image/model to use first.
-- Whether the reranker implementation should live in this repo or use a pinned upstream image.
-- Whether direct URL results should always outrank search results or be merged by source quality.
-- Whether OpenWebUI built-in web search should remain enabled after pipeline-owned search proves stable.
+## Resolved Decisions
 
-Recommended defaults:
-
-- Use a repo-local minimal reranker service only if no stable lightweight image is acceptable.
-- Direct URL results should be included first unless the user explicitly asks for broader search.
-- Keep OpenWebUI built-in web search unchanged in v1.
+- **Reranker model:** `BAAI/bge-reranker-base` (repo-local sidecar in `reranker/`).
+- **Reranker location:** repo-local minimal service (`reranker/app.py` + Dockerfile).
+- **Direct URL merge:** direct URL results are prepended first; search budget is additive (`SEARCH_RAG_KEEP_K + direct URLs`).
+- **OpenWebUI built-in web search:** unchanged in v1; pipeline-owned search runs in parallel for research skills and freshness-sensitive questions.

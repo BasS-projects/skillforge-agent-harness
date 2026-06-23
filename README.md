@@ -158,6 +158,8 @@ In addition to OpenWebUI's snippet search, the **pipeline** implements a deep-fe
 
 If the `research` Docker compose profile is active, an optional cross-encoder reranker is used to score the fetched results before passing them to the model.
 
+This flow is fully implemented and covered by 150 pipeline tests. See `docs/search-rag-reranker-plan.md` for design and `docs/search-rag-reranker-implementation-plan.md` for the completed rollout checklist.
+
 ### Headscale Migration Notes
 
 The core stack does not require Tailscale. Tailscale is only the network layer used to reach Docker-published service ports such as `portal`, `openwebui`, and `searxng`; it can run on the host or through the optional `tailscale` compose service above.
