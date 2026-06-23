@@ -39,8 +39,14 @@ RERANKER_ENABLED = os.environ.get("RERANKER_ENABLED", "False").lower() in ("1", 
 RERANKER_URL = os.environ.get("RERANKER_URL", "http://reranker:8000/rerank")
 RERANKER_TIMEOUT_SECONDS = float(os.environ.get("RERANKER_TIMEOUT_SECONDS", "10"))
 RERANKER_TOP_N = int(os.environ.get("RERANKER_TOP_N", "8"))
-RERANKER_KEEP_K = int(os.environ.get("RERANKER_KEEP_K", "4"))
+# NOTE: RERANKER_KEEP_K was removed. The reranker scores all valid sources and
+# returns up to RERANKER_TOP_N. Final selection is SEARCH_RAG_KEEP_K, applied
+# uniformly for both reranked and heuristic paths in retrieve_for_message.
 
+# v1: intentionally broad freshness regex. Words like "model", "current",
+# "update" will over-trigger search. This is acceptable for v1 because missing
+# a genuinely fresh question is worse than an unnecessary SearXNG call. Tighten
+# only with a matching decision test (Phase C-1) so future edits are deliberate.
 _FRESHNESS_REGEX = re.compile(
     r"\b(price|version|release|availability|benchmark|current|latest|model|status|package|update|compare|comparison|buy|purchase|review|hugging face|huggingface|github|provider|policy|announcement|breaking change|deprecat|what is.*now|how much.*cost|is.*available|does.*support|has.*been released)\b",
     re.IGNORECASE
@@ -286,19 +292,29 @@ async def call_reranker(
     try:
         resp = await client.post(
             RERANKER_URL,
-            json={"query": query, "documents": documents, "top_k": RERANKER_KEEP_K},
+            json={"query": query, "documents": documents, "top_k": RERANKER_TOP_N},
             timeout=RERANKER_TIMEOUT_SECONDS,
         )
         resp.raise_for_status()
         payload = resp.json()
-        results = payload.get("results", [])
+        results = payload.get("results")
+        if not isinstance(results, list):
+            log.warning("reranker response missing 'results' list")
+            return None
 
-        # Build map of id -> score
-        scores = {str(r.get("id")): float(r.get("score", 0.0)) for r in results}
+        # Build map of id -> score; reject non-numeric scores
+        scores: dict[str, float] = {}
+        for r in results:
+            try:
+                scores[str(r.get("id"))] = float(r["score"])
+            except (KeyError, TypeError, ValueError):
+                log.warning("reranker result has invalid score: %r", r)
+                return None
 
-        # Reorder valid_sources
+        # Reorder valid_sources by reranker score, return up to RERANKER_TOP_N.
+        # Final keep_k selection (SEARCH_RAG_KEEP_K) is applied in retrieve_for_message.
         ranked = sorted(valid_sources, key=lambda s: scores.get(s.candidate.id, -999.0), reverse=True)
-        return ranked[:RERANKER_KEEP_K]
+        return ranked[:RERANKER_TOP_N]
     except Exception as exc:
         log.warning("reranker failed: %s", exc)
         return None
@@ -403,6 +419,9 @@ async def retrieve_for_message(
     all_final.extend(final_sources)
 
     # 8. Assemble
+    # Direct URL results are additive: they do not count against the search
+    # budget. This ensures users who paste URLs always see those sources plus
+    # up to SEARCH_RAG_KEEP_K search-derived sources.
     keep_k = SEARCH_RAG_KEEP_K + len(direct_url_results)
     selected_sources = [s for s in all_final if s.ok and s.text][:keep_k]
     context_text = assemble_context(selected_sources, keep_k)

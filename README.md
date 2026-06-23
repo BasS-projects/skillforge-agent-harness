@@ -34,11 +34,12 @@ The optional service launcher is a static page with links to user-facing service
    docker compose up -d portal litellm searxng openwebui
    ```
 
-   To also start the Tailscale container with the stack, set
-   `TAILSCALE_AUTHKEY` in `.env`, then include `tailscale`:
+   The optional Tailscale sidecar is not part of the default startup path.
+   Use host Tailscale DNS/IP with the published ports unless you explicitly
+   want a separate container node.
 
    ```bash
-   docker compose up -d portal litellm searxng openwebui tailscale
+   docker compose up -d portal litellm searxng openwebui
    ```
 
 4. Open the launcher:
@@ -110,30 +111,52 @@ http://100.x.y.z:3010
 
 The launcher supports `{host}` in `portal/services.json`, so service buttons automatically use the hostname or Tailscale IP used to open the launcher.
 
-### Tailscale Container
+### Tailscale DNS Note
 
-The optional `tailscale` compose service joins this stack to your tailnet when
-`TAILSCALE_AUTHKEY` is set. It persists node state in the `tailscale-state`
-Docker volume and serves:
+Use the host machine's Tailscale DNS name or IP for normal access, for example:
 
 ```text
-portal:    http://<tailscale-hostname>:3010
-openwebui: http://<tailscale-hostname>:3000
-searxng:   http://<tailscale-hostname>:18084
+http://your-machine:3000
+http://your-machine:3010
+http://your-machine:18084
 ```
 
-Use a reusable ephemeral auth key from the Tailscale admin console. If
-`TAILSCALE_AUTHKEY` is blank, the container starts but cannot join a tailnet.
+The previous `custom-chatbot` sidecar DNS node is intentionally not part of the
+default flow. The sidecar keeps its Tailscale identity in a Docker volume; if
+that state is deleted and the old auth key has expired or was one-off, the
+container cannot rejoin and `custom-chatbot` goes offline. Host Tailscale plus
+the Docker-published ports is the durable default.
 
-## Web Search Default
+### Tailscale Container
 
-OpenWebUI's backend web-search feature is enabled with SearXNG. This stack also
-seeds the admin user's UI setting `webSearch=always`, so new chats start with
-web search enabled. The visible chat toggle is also enabled through
-`DEFAULT_MODEL_METADATA.defaultFeatureIds=["web_search"]`; without that metadata
-the backend setting can be true while the UI globe still appears off. The
-per-chat toggle still works: if the user turns web search off before sending,
-OpenWebUI sends that chat request with web search off.
+The optional `tailscale` compose service is available only behind the
+`tailscale` profile. Use it only if you intentionally want a separate tailnet
+node from the host:
+
+```bash
+docker compose --profile tailscale up -d tailscale
+```
+
+It joins this stack to your tailnet when `TAILSCALE_AUTHKEY` is set. It
+persists node state in the `tailscale-state` Docker volume and serves:
+
+```text
+portal:    http://<tailscale-sidecar-hostname>:3010
+openwebui: http://<tailscale-sidecar-hostname>:3000
+searxng:   http://<tailscale-sidecar-hostname>:18084
+```
+
+Use a fresh reusable auth key from the Tailscale admin console. If
+`TAILSCALE_AUTHKEY` is blank, expired, or one-off and already used, the
+container cannot join a tailnet.
+
+## Web Search
+
+OpenWebUI has its own web-search snippet feature. This stack seeds the admin user's UI setting `webSearch=always` and enables the visible chat toggle.
+
+In addition to OpenWebUI's snippet search, the **pipeline** implements a deep-fetching search and RAG flow. When using research skills (`@skeptical-research`) or asking freshness-sensitive questions, the pipeline directly queries SearXNG, heuristically ranks the results, deep-fetches the full page contents, and provides them to the assistant as source context.
+
+If the `research` Docker compose profile is active, an optional cross-encoder reranker is used to score the fetched results before passing them to the model.
 
 ### Headscale Migration Notes
 
@@ -259,9 +282,10 @@ The prompt templates are in `prompts/`.
 |---------|------|-------------|
 | `openwebui` | Chat UI, auth, native skills, web search UI, chat history | Yes, port `OPENWEBUI_PORT` |
 | external Hermes Agent | Optional primary learning-chat agent, memory, skills, selected safe tools | Via OpenWebUI |
-| `pipeline` | OpenAI-compatible gateway for `assistant`, skill routing, verifier, compaction | No direct UI |
+| `pipeline` | OpenAI-compatible gateway for `assistant`, skill routing, pipeline-owned search/RAG, verifier, compaction | No direct UI |
 | `litellm` | Provider gateway for `assistant`, `classifier`, `verifier` aliases | No direct UI |
-| `searxng` | Local metasearch backend for OpenWebUI web search | Optional, port `SEARXNG_PORT` |
+| `searxng` | Local metasearch backend for OpenWebUI web search and pipeline search/RAG | Optional, port `SEARXNG_PORT` |
+| `reranker` | Optional cross-encoder scoring sidecar (via `research` profile) | No UI |
 | `portal` | Static launcher page for service links | Yes, port `PORTAL_PORT` |
 | `km-exporter` | Scheduled chat export to Obsidian and optional OpenWebUI Knowledge upload | No UI |
 
@@ -369,5 +393,6 @@ curl http://localhost:3000/api/chat/completions \
 ## Local Tests
 
 ```bash
+uv run --project pipeline pytest pipeline/tests
 uv run --with pytest --with requests pytest km-exporter/tests
 ```

@@ -37,6 +37,8 @@ services:
       LINK_READER_MAX_URLS: ${LINK_READER_MAX_URLS:-3}
       LINK_READER_MAX_BYTES_PER_SOURCE: ${LINK_READER_MAX_BYTES_PER_SOURCE:-1048576}
       LINK_READER_TIMEOUT_SECONDS: ${LINK_READER_TIMEOUT_SECONDS:-15}
+      LINK_READER_MAX_REDIRECTS: ${LINK_READER_MAX_REDIRECTS:-5}
+      LINK_READER_VALIDATE_DNS: ${LINK_READER_VALIDATE_DNS:-True}
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
       # SearXNG fallback: when a direct URL fetch fails, query the local
       # SearXNG JSON endpoint for snippets and label them as snippets
@@ -90,10 +92,12 @@ services:
 
   tailscale:
     image: tailscale/tailscale:stable
-    hostname: ${TAILSCALE_HOSTNAME:-custom-chatbot}
+    profiles:
+      - tailscale
+    hostname: ${TAILSCALE_HOSTNAME:-tailscale-sidecar}
     environment:
       TS_AUTHKEY: ${TAILSCALE_AUTHKEY:-}
-      TS_HOSTNAME: ${TAILSCALE_HOSTNAME:-custom-chatbot}
+      TS_HOSTNAME: ${TAILSCALE_HOSTNAME:-tailscale-sidecar}
       TS_STATE_DIR: /var/lib/tailscale
       TS_USERSPACE: "false"
       TAILSCALE_AUTHKEY: ${TAILSCALE_AUTHKEY:-}

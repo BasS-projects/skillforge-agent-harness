@@ -1,5 +1,13 @@
 # Free Self-Hosted Link Reader Plan
 
+## Status
+
+Implemented and verified in the pipeline.
+
+- Source of truth: `docs/link-reader.md`, `pipeline/link_reader.py`, and the `link_reader.fetch_sources` call in `pipeline/app.py`.
+- Verified: `uv run --project pipeline pytest pipeline/tests/test_link_reader.py pipeline/tests/test_app_integration.py pipeline/tests/test_search_rag.py` passed with 108 tests on 2026-06-22.
+- Remaining items here are Phase 2 options only, not v1 blockers.
+
 ## Summary
 
 Build a "paste a link and read it" path inside the `pipeline` service using free, self-hostable components:
@@ -14,14 +22,14 @@ Do not add hosted APIs as required dependencies in v1. Jina Reader, Firecrawl Cl
 
 ## Current State
 
-The stack already has OpenWebUI web search through SearXNG. Current OpenWebUI config is optimized for snippets rather than full page loading:
+The stack has OpenWebUI web search through SearXNG, plus a pipeline-owned link reader for direct URLs pasted into chat. OpenWebUI web search remains optimized for snippets:
 
 - `ENABLE_WEB_SEARCH=True`
 - `WEB_SEARCH_ENGINE=searxng`
 - `BYPASS_WEB_SEARCH_WEB_LOADER=True`
 - `BYPASS_WEB_SEARCH_EMBEDDING_AND_RETRIEVAL=True`
 
-That means search can provide snippets, but the system is not yet a general-purpose URL reader. If a user pastes a GitHub repo, PDF, or arbitrary docs URL, the pipeline currently does not fetch, parse, and inject that page content before calling the model.
+Direct URL reading is now handled inside the pipeline before the assistant call. If a user pastes a GitHub repo, PDF, static HTML/docs page, or text-like URL, the pipeline fetches bounded content, extracts readable text, and injects it as untrusted user-role reference material. Direct-fetch failures fall back to SearXNG snippets when safe.
 
 ## Key Changes
 
@@ -80,7 +88,7 @@ GITHUB_TOKEN=
 
 4. Wire retrieval into chat flow
    - Run after compaction and skill routing.
-   - Inject source context as an additional system message before calling the assistant.
+   - Inject source context as an untrusted user-role reference message before calling the assistant.
    - Keep verifier behavior unchanged.
    - Keep the OpenWebUI model surface unchanged.
 

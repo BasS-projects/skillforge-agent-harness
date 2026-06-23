@@ -33,7 +33,7 @@ km-exporter -> OpenWebUI export API -> Obsidian vault
 
 | Path | Purpose |
 |------|---------|
-| `pipeline/app.py` | FastAPI OpenAI-compatible service. Exposes `/v1/models` with `hermes-agent` and `assistant`, and `/v1/chat/completions`. Handles auth, link reading, skill selection, classifier fallback, verifier tags, token estimates, compaction, and Hermes forwarding. |
+| `pipeline/app.py` | FastAPI OpenAI-compatible service. Exposes `/v1/models` with `hermes-agent` and `assistant`, and `/v1/chat/completions`. Handles auth, link reading, skill selection, pipeline-owned search/RAG orchestration, classifier fallback, verifier tags, token estimates, compaction, and Hermes forwarding. |
 | `pipeline/search_rag.py` | Pipeline-owned search orchestration, candidate normalization, heuristic pre-rank, deep-fetch orchestration, optional reranking. |
 | `pipeline/Dockerfile` | Builds the pipeline service image with `uvicorn`. |
 | `pipeline/requirements.txt` | Runtime Python dependencies for the pipeline. |
@@ -144,7 +144,8 @@ skill rows: 10
 ## Current Verification Commands
 
 ```bash
-python3 -m py_compile pipeline/app.py openwebui/cleanup_functions.py openwebui/print_jwt.py openwebui/seed_skills.py openwebui/seed_user.py
+python3 -m py_compile pipeline/app.py pipeline/link_reader.py pipeline/search_rag.py openwebui/cleanup_functions.py openwebui/print_jwt.py openwebui/seed_skills.py openwebui/seed_user.py
+uv run --project pipeline pytest pipeline/tests
 uv run --with pytest --with requests pytest km-exporter/tests
 docker compose ps
 ```

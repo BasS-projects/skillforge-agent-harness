@@ -18,7 +18,7 @@ User
               │     (GitHub repo/blob, HTML, PDF, text-like, with a SearXNG
               │      snippet fallback on direct-fetch failure)
               ├─ call LiteLLM "assistant" with composed system prompt
-              │     (+ injected source context as an extra system message)
+              │     (+ injected source context as an untrusted user-role reference message)
               ├─ call LiteLLM "verifier" with user_msg + answer
               └─ return answer + verdict tag + token-count tag to OpenWebUI
                     │

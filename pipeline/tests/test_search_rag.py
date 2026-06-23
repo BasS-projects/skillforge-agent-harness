@@ -1,9 +1,16 @@
-"""Unit tests for pipeline/search_rag.py."""
+"""Unit tests for pipeline/search_rag.py.
+
+Covers:
+- Existing: deep-fetch snippet fallback, sources_count/context consistency.
+- Phase B: reranker disabled/valid/timeout/invalid/payload bounds/fallback.
+- Phase C: search decision, SearXNG parsing/normalization, heuristic ranking.
+"""
 
 from __future__ import annotations
 
 import json
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 import httpx
 import pytest
@@ -14,6 +21,32 @@ import search_rag
 def _client(handler: Any) -> httpx.AsyncClient:
     transport = httpx.MockTransport(handler)
     return httpx.AsyncClient(transport=transport, follow_redirects=True)
+
+
+def _make_candidate(
+    id: str = "0",
+    url: str = "https://example.com",
+    title: str = "Title",
+    snippet: str = "snippet",
+    published_date: str = "",
+    engine: str = "mock",
+    query: str = "q",
+) -> search_rag.SearchCandidate:
+    return search_rag.SearchCandidate(id, url, title, snippet, published_date, engine, query)
+
+
+def _make_fetched(
+    candidate: search_rag.SearchCandidate | None = None,
+    text: str = "body text",
+    evidence_type: str = "fetched",
+    ok: bool = True,
+) -> search_rag.FetchedSource:
+    if candidate is None:
+        candidate = _make_candidate()
+    return search_rag.FetchedSource(candidate, text, evidence_type, ok)
+
+
+# --- Existing tests ---------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -99,3 +132,372 @@ async def test_retrieve_sources_count_matches_context_when_first_fetch_fails(
     assert "https://bad.example" not in bundle.context_text
     assert "https://ok.example/a" in bundle.context_text
     assert "https://ok.example/b" in bundle.context_text
+
+
+# --- Phase B: Reranker tests ------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_reranker_disabled_not_called(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(search_rag, "RERANKER_ENABLED", False)
+    sources = [_make_fetched(candidate=_make_candidate(id="0"))]
+    async with _client(lambda r: httpx.Response(500)) as client:
+        result = await search_rag.call_reranker(client, "test query", sources)
+    assert result is None
+
+
+@pytest.mark.asyncio
+async def test_reranker_valid_response_reorders_by_score(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(search_rag, "RERANKER_ENABLED", True)
+    monkeypatch.setattr(search_rag, "RERANKER_TOP_N", 2)
+
+    c0 = _make_candidate(id="0", url="https://a.example")
+    c1 = _make_candidate(id="1", url="https://b.example")
+    c2 = _make_candidate(id="2", url="https://c.example")
+    sources = [
+        _make_fetched(candidate=c0, text="body0"),
+        _make_fetched(candidate=c1, text="body1"),
+        _make_fetched(candidate=c2, text="body2"),
+    ]
+
+    async def _reranker_handler(request: httpx.Request) -> httpx.Response:
+        # Reverse order: c2 highest, c0 lowest
+        return httpx.Response(200, json={
+            "results": [
+                {"id": "2", "score": 0.95},
+                {"id": "1", "score": 0.50},
+                {"id": "0", "score": 0.10},
+            ]
+        })
+
+    async with _client(_reranker_handler) as client:
+        result = await search_rag.call_reranker(client, "test", sources)
+
+    assert result is not None
+    assert len(result) == 2  # RERANKER_TOP_N=2
+    assert result[0].candidate.id == "2"
+    assert result[1].candidate.id == "1"
+
+
+@pytest.mark.asyncio
+async def test_reranker_timeout_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(search_rag, "RERANKER_ENABLED", True)
+
+    async def _timeout_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("timed out")
+
+    sources = [_make_fetched(candidate=_make_candidate(id="0"))]
+    async with _client(_timeout_handler) as client:
+        result = await search_rag.call_reranker(client, "test", sources)
+    assert result is None
+
+
+@pytest.mark.asyncio
+async def test_reranker_invalid_response_missing_results(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(search_rag, "RERANKER_ENABLED", True)
+
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"status": "ok"})  # no "results" key
+
+    sources = [_make_fetched(candidate=_make_candidate(id="0"))]
+    async with _client(_handler) as client:
+        result = await search_rag.call_reranker(client, "test", sources)
+    assert result is None
+
+
+@pytest.mark.asyncio
+async def test_reranker_invalid_response_non_numeric_score(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(search_rag, "RERANKER_ENABLED", True)
+
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={
+            "results": [{"id": "0", "score": "not-a-number"}]
+        })
+
+    sources = [_make_fetched(candidate=_make_candidate(id="0"))]
+    async with _client(_handler) as client:
+        result = await search_rag.call_reranker(client, "test", sources)
+    assert result is None
+
+
+@pytest.mark.asyncio
+async def test_reranker_payload_text_length_bounded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(search_rag, "RERANKER_ENABLED", True)
+    captured_payload: dict = {}
+
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        captured_payload.update(json.loads(request.content))
+        return httpx.Response(200, json={
+            "results": [{"id": "0", "score": 0.9}]
+        })
+
+    long_text = "x" * 10000
+    sources = [_make_fetched(candidate=_make_candidate(id="0", title="T", snippet="S"), text=long_text)]
+    async with _client(_handler) as client:
+        await search_rag.call_reranker(client, "test", sources)
+
+    doc_text = captured_payload["documents"][0]["text"]
+    # title + newline + snippet + newline + text[:500] ≈ bounded
+    assert len(doc_text) < 600
+
+
+@pytest.mark.asyncio
+async def test_retrieve_for_message_reranker_fallback_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(search_rag, "RERANKER_ENABLED", True)
+    monkeypatch.setattr(search_rag, "SEARCH_RAG_KEEP_K", 2)
+
+    candidates = [
+        _make_candidate(id="0", url="https://a.example"),
+        _make_candidate(id="1", url="https://b.example"),
+    ]
+    fetched = [
+        _make_fetched(candidate=candidates[0], text="body A"),
+        _make_fetched(candidate=candidates[1], text="body B"),
+    ]
+
+    monkeypatch.setattr(search_rag, "search_searxng", lambda c, q: candidates)
+    monkeypatch.setattr(search_rag, "heuristic_rank", lambda c, t: c)
+    monkeypatch.setattr(search_rag, "deep_fetch", lambda c, items: fetched)
+
+    async def _timeout_handler(request: httpx.Request) -> httpx.Response:
+        if "reranker" in str(request.url) or "rerank" in str(request.url):
+            raise httpx.ReadTimeout("timed out")
+        return httpx.Response(404)
+
+    # Need async versions for monkeypatched functions
+    async def _async_search(client, queries):
+        return candidates
+
+    async def _async_fetch(client, items):
+        return fetched
+
+    monkeypatch.setattr(search_rag, "search_searxng", _async_search)
+    monkeypatch.setattr(search_rag, "deep_fetch", _async_fetch)
+
+    async with _client(_timeout_handler) as client:
+        bundle = await search_rag.retrieve_for_message(
+            client, "latest model version", ["skeptical-research"], [],
+        )
+
+    assert bundle.reranker_status == "fallback"
+    assert bundle.search_used is True
+    assert bundle.sources_count > 0
+
+
+# --- Phase C: Search decision tests -----------------------------------------
+
+
+class TestShouldSearch:
+    def test_research_skill_triggers(self) -> None:
+        assert search_rag.should_search("hello", ["skeptical-research"]) is True
+
+    def test_deep_research_triggers(self) -> None:
+        assert search_rag.should_search("hello", ["deep-research"]) is True
+
+    def test_research_ops_triggers(self) -> None:
+        assert search_rag.should_search("hello", ["research-ops"]) is True
+
+    def test_freshness_wording_triggers(self) -> None:
+        assert search_rag.should_search("what is the latest version of pytorch", ["general"]) is True
+
+    def test_plain_chat_does_not(self) -> None:
+        assert search_rag.should_search("hello how are you", ["general"]) is False
+
+    def test_disabled_returns_false(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(search_rag, "SEARCH_RAG_ENABLED", False)
+        # Even research skill + freshness wording → False when disabled
+        assert search_rag.should_search("latest model version", ["skeptical-research"]) is False
+
+
+# --- Phase C: SearXNG parsing tests -----------------------------------------
+
+
+def _searxng_results(*items: dict) -> dict:
+    return {"results": list(items)}
+
+
+def _searxng_item(url: str, title: str = "T", content: str = "S", **kwargs: Any) -> dict:
+    item: dict = {"url": url, "title": title, "content": content}
+    item.update(kwargs)
+    return item
+
+
+@pytest.mark.asyncio
+async def test_search_searxng_normalizes_json_results() -> None:
+    payload = _searxng_results(
+        _searxng_item("https://a.example/page", "Page A", "snippet A"),
+        _searxng_item("https://b.example/page", "Page B", "snippet B"),
+        _searxng_item("https://c.example/page", "Page C", "snippet C"),
+    )
+
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=payload)
+
+    async with _client(_handler) as client:
+        candidates = await search_rag.search_searxng(client, ["test query"])
+
+    assert len(candidates) == 3
+    assert candidates[0].url == "https://a.example/page"
+    assert candidates[0].title == "Page A"
+    assert candidates[0].snippet == "snippet A"
+
+
+@pytest.mark.asyncio
+async def test_search_searxng_dedupes_canonical_urls() -> None:
+    payload = _searxng_results(
+        _searxng_item("https://example.com/page?utm_source=twitter", "Page 1"),
+        _searxng_item("https://example.com/page?utm_medium=email", "Page 2"),
+    )
+
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=payload)
+
+    async with _client(_handler) as client:
+        candidates = await search_rag.search_searxng(client, ["test"])
+
+    assert len(candidates) == 1
+
+
+@pytest.mark.asyncio
+async def test_search_searxng_drops_non_http_urls() -> None:
+    payload = _searxng_results(
+        _searxng_item("ftp://files.example/doc", "FTP doc"),
+        _searxng_item("https://ok.example/page", "OK page"),
+    )
+
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=payload)
+
+    async with _client(_handler) as client:
+        candidates = await search_rag.search_searxng(client, ["test"])
+
+    assert len(candidates) == 1
+    assert candidates[0].url == "https://ok.example/page"
+
+
+@pytest.mark.asyncio
+async def test_search_searxng_drops_binary_urls() -> None:
+    payload = _searxng_results(
+        _searxng_item("https://example.com/photo.jpg"),
+        _searxng_item("https://example.com/archive.zip"),
+        _searxng_item("https://ok.example/page", "OK"),
+    )
+
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=payload)
+
+    async with _client(_handler) as client:
+        candidates = await search_rag.search_searxng(client, ["test"])
+
+    assert len(candidates) == 1
+    assert candidates[0].url == "https://ok.example/page"
+
+
+@pytest.mark.asyncio
+async def test_search_searxng_time_range_param_sent() -> None:
+    captured_params: dict = {}
+
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        captured_params.update(parse_qs(urlparse(str(request.url)).query))
+        return httpx.Response(200, json={"results": []})
+
+    async with _client(_handler) as client:
+        await search_rag.search_searxng(client, ["test"])
+
+    # Default SEARCH_RAG_TIME_RANGE="month"
+    assert "time_range" in captured_params
+    assert captured_params["time_range"] == ["month"]
+
+
+@pytest.mark.asyncio
+async def test_search_searxng_time_range_omitted_when_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(search_rag, "SEARCH_RAG_TIME_RANGE", "")
+    captured_params: dict = {}
+
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        captured_params.update(parse_qs(urlparse(str(request.url)).query))
+        return httpx.Response(200, json={"results": []})
+
+    async with _client(_handler) as client:
+        await search_rag.search_searxng(client, ["test"])
+
+    assert "time_range" not in captured_params
+
+
+@pytest.mark.asyncio
+async def test_search_searxng_malformed_entries_skipped() -> None:
+    payload = {
+        "results": [
+            "not a dict",
+            42,
+            _searxng_item("https://ok.example/page", "OK", "ok snippet"),
+        ]
+    }
+
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=payload)
+
+    async with _client(_handler) as client:
+        candidates = await search_rag.search_searxng(client, ["test"])
+
+    assert len(candidates) == 1
+    assert candidates[0].url == "https://ok.example/page"
+
+
+@pytest.mark.asyncio
+async def test_search_searxng_max_results_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(search_rag, "SEARCH_RAG_MAX_RESULTS", 3)
+    payload = _searxng_results(
+        *[_searxng_item(f"https://example.com/{i}", f"Page {i}") for i in range(15)]
+    )
+
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=payload)
+
+    async with _client(_handler) as client:
+        candidates = await search_rag.search_searxng(client, ["test"])
+
+    assert len(candidates) == 3
+
+
+# --- Phase C: Heuristic ranking tests ---------------------------------------
+
+
+def test_heuristic_rank_github_outranks_generic() -> None:
+    gh = _make_candidate(id="0", url="https://github.com/org/repo", title="Repo")
+    generic = _make_candidate(id="1", url="https://random-blog.com/post", title="Post")
+    ranked = search_rag.heuristic_rank([generic, gh], "test query")
+    assert ranked[0].url == "https://github.com/org/repo"
+
+
+def test_heuristic_rank_dated_result_wins() -> None:
+    dated = _make_candidate(id="0", url="https://a.example", published_date="2024-06-01")
+    undated = _make_candidate(id="1", url="https://b.example", published_date="")
+    ranked = search_rag.heuristic_rank([undated, dated], "test query")
+    assert ranked[0].published_date == "2024-06-01"
+
+
+def test_heuristic_rank_seo_aggregator_deprioritized() -> None:
+    seo = _make_candidate(id="0", url="https://w3schools.com/python", title="Python Tutorial")
+    normal = _make_candidate(id="1", url="https://docs.python.org/3", title="Python Docs")
+    ranked = search_rag.heuristic_rank([seo, normal], "python tutorial")
+    assert "docs.python.org" in ranked[0].url
+
+
+def test_heuristic_rank_truncated_to_fetch_top_n(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(search_rag, "SEARCH_RAG_FETCH_TOP_N", 3)
+    candidates = [_make_candidate(id=str(i), url=f"https://example.com/{i}") for i in range(12)]
+    ranked = search_rag.heuristic_rank(candidates, "test query")
+    assert len(ranked) == 3

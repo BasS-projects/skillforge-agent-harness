@@ -1,8 +1,17 @@
 # Ponytail Review Fixes
 
+## Status
+
+Partially applied.
+
+- Done: item 2 (`_is_github_url` simplified), item 3 (combined `httpx.TimeoutException` / `httpx.HTTPError` block), and item 4 (`last_user_message` one-liner).
+- Pending: item 1. `_looks_like_url` still exists and is still used by URL validation/extraction.
+
 The following code simplifications were identified during a ponytail review of the link reader implementation. Applying these will reduce unnecessary complexity.
 
 ## 1. Remove Redundant URL Check
+**Status:** Pending
+
 **Location:** `pipeline/link_reader.py:L103-111`
 **Tag:** `delete`
 
@@ -12,6 +21,8 @@ The `_looks_like_url` function is redundant because the regex `_URL_RE` already 
 Delete the `_looks_like_url` function completely. Also, remove the `if not _looks_like_url(trimmed): break` check inside `_strip_trailing_punct`.
 
 ## 2. Simplify GitHub URL Check
+**Status:** Done
+
 **Location:** `pipeline/link_reader.py:L312-320`
 **Tag:** `shrink`
 
@@ -25,6 +36,8 @@ def _is_github_url(url: str) -> bool:
 ```
 
 ## 3. Combine Exception Blocks
+**Status:** Done
+
 **Location:** `pipeline/link_reader.py:L659-678`
 **Tag:** `shrink`
 
@@ -46,6 +59,8 @@ Combine them into a single block:
 ```
 
 ## 4. One-Liner for Last User Message
+**Status:** Done
+
 **Location:** `pipeline/app.py:L317-321`
 **Tag:** `shrink`
 

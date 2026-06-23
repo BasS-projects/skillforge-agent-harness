@@ -88,8 +88,10 @@ def test_format_renders_two_sources_with_titles_and_urls() -> None:
     assert "Example B" in out
     assert "https://example.com/b" in out
     assert "body of B" in out
-    # Header explains the injection's purpose.
-    assert "Retrieved sources" in out
+    # Header explains the injected material is untrusted reference text.
+    assert "Reference material" in out
+    assert "untrusted quoted content" in out
+    assert "```text" in out
     # Failed sources must not leak in.
     assert "http 404" not in out
     assert "failure" not in out.lower()
