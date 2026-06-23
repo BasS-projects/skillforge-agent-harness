@@ -2,15 +2,14 @@
 
 ## Status
 
-Partially applied.
+Fully applied.
 
-- Done: item 2 (`_is_github_url` simplified), item 3 (combined `httpx.TimeoutException` / `httpx.HTTPError` block), and item 4 (`last_user_message` one-liner).
-- Pending: item 1. `_looks_like_url` still exists and is still used by URL validation/extraction.
+- Done: item 1 (`_looks_like_url` redundant check removed), item 2 (`_is_github_url` simplified), item 3 (combined exception block), and item 4 (`last_user_message` one-liner).
 
 The following code simplifications were identified during a ponytail review of the link reader implementation. Applying these will reduce unnecessary complexity.
 
 ## 1. Remove Redundant URL Check
-**Status:** Pending
+**Status:** Done
 
 **Location:** `pipeline/link_reader.py:L103-111`
 **Tag:** `delete`

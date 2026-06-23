@@ -109,14 +109,6 @@ _TRAILING_PUNCT = ".,);]'"
 _BLOCKED_HOSTNAMES = frozenset({"localhost", "localhost.localdomain"})
 
 
-def _looks_like_url(candidate: str) -> bool:
-    """True if `candidate` parses as an http(s) URL with a host."""
-    try:
-        parsed = urlparse(candidate)
-    except ValueError:
-        return False
-    return parsed.scheme in ("http", "https") and bool(parsed.hostname)
-
 
 def _is_blocked_ip(ip: ipaddress._BaseAddress) -> bool:
     """Return True for addresses that should never be fetched from user input."""
@@ -138,11 +130,14 @@ def _url_block_reason(url: str) -> str | None:
     Blocks localhost, private/reserved IP ranges, link-local metadata addresses,
     internal hostnames without dots, and hostnames that resolve to blocked IPs.
     """
-    if not _looks_like_url(url):
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return "blocked URL: invalid or unsupported URL"
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
         return "blocked URL: invalid or unsupported URL"
 
-    parsed = urlparse(url)
-    host = parsed.hostname or ""
+    host = parsed.hostname
     host_lc = host.lower().rstrip(".")
     if host_lc in _BLOCKED_HOSTNAMES:
         return f"blocked URL: internal hostname {host_lc}"
@@ -217,8 +212,6 @@ def extract_urls(text: str, max_urls: int) -> list[str]:
         if len(out) >= max_urls:
             break
         candidate = _strip_trailing_punct(match.group(0))
-        if not _looks_like_url(candidate):
-            continue
         if candidate in seen:
             continue
         seen.add(candidate)
