@@ -61,7 +61,7 @@ services:
       RERANKER_TIMEOUT_SECONDS: ${RERANKER_TIMEOUT_SECONDS:-10}
       RERANKER_TOP_N: ${RERANKER_TOP_N:-8}
       FEYNMAN_API_BASE: ${FEYNMAN_API_BASE:-http://feynman:8000}
-      FEYNMAN_TIMEOUT_SECONDS: ${FEYNMAN_TIMEOUT_SECONDS:-90}
+      FEYNMAN_TIMEOUT_SECONDS: ${FEYNMAN_TIMEOUT_SECONDS:-600}
     volumes:
       - ./prompts:/app/prompts:ro
     depends_on:

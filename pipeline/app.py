@@ -472,6 +472,33 @@ def rewrite_with_summary(
     return [*system_msgs, summary_msg, *recent]
 
 
+# --- Feynman sidecar delegation ---------------------------------------------
+
+def will_delegate_to_feynman(skills: list[str], feynman_base: str) -> bool:
+    return "deep-research" in skills and bool(feynman_base)
+
+
+async def call_feynman_sidecar(
+    client: httpx.AsyncClient,
+    base: str,
+    topic: str,
+    timeout: float,
+) -> str | None:
+    try:
+        feynman_resp = await client.post(
+            f"{base.rstrip('/')}/deepresearch",
+            json={"topic": topic},
+            timeout=timeout,
+        )
+        feynman_resp.raise_for_status()
+        result_text = feynman_resp.json().get("result", "")
+        if result_text:
+            return f"**Feynman Research Output:**\n\n{result_text}"
+    except Exception as exc:
+        log.error("feynman sidecar failed: %s", exc)
+    return None
+
+
 # --- FastAPI app ------------------------------------------------------------
 
 app = FastAPI(title="pipeline", version="1.0.0")
@@ -586,9 +613,12 @@ async def chat_completions(request: Request) -> JSONResponse:
         sources_text = ""
         retrieval_bundle = None
 
-        # Direct URL reading (always runs if enabled)
+        feynman_base = os.environ.get("FEYNMAN_API_BASE", "")
+        will_delegate_feynman = will_delegate_to_feynman(skills, feynman_base)
+
+        # Direct URL reading (skipped when delegating to Feynman — sidecar gets topic only)
         direct_url_results = []
-        if link_reader.LINK_READER_ENABLED:
+        if link_reader.LINK_READER_ENABLED and not will_delegate_feynman:
             try:
                 direct_url_results = await link_reader.fetch_sources(client, user_msg_stripped)
                 n_ok = sum(1 for r in direct_url_results if r.ok)
@@ -596,8 +626,8 @@ async def chat_completions(request: Request) -> JSONResponse:
             except Exception as exc:
                 log.warning("link_reader: fetch failed (%s); continuing without sources", exc)
 
-        # Pipeline-owned search/RAG (runs when skill or content triggers it)
-        if search_rag.SEARCH_RAG_ENABLED:
+        # Pipeline-owned search/RAG (skipped when delegating to Feynman)
+        if search_rag.SEARCH_RAG_ENABLED and not will_delegate_feynman:
             try:
                 retrieval_bundle = await search_rag.retrieve_for_message(
                     client, user_msg_stripped, skills, direct_url_results,
@@ -621,23 +651,15 @@ async def chat_completions(request: Request) -> JSONResponse:
         if sources_text:
             messages = [{"role": "user", "content": sources_text}, *messages]
 
-        feynman_base = os.environ.get("FEYNMAN_API_BASE", "")
         answer = None
-        if "deep-research" in skills and feynman_base:
+        if will_delegate_feynman:
             log.info("delegating deep-research to feynman sidecar")
-            try:
-                feynman_resp = await client.post(
-                    f"{feynman_base}/deepresearch",
-                    json={"topic": user_msg_stripped},
-                    timeout=FEYNMAN_TIMEOUT_SECONDS,
-                )
-                feynman_resp.raise_for_status()
-                result_text = feynman_resp.json().get("result", "")
-                if result_text:
-                    answer = f"**Feynman Research Output:**\n\n{result_text}"
-            except Exception as e:
-                log.error("feynman sidecar failed: %s", e)
-                # fallback to normal path if feynman fails
+            answer = await call_feynman_sidecar(
+                client,
+                feynman_base,
+                user_msg_stripped,
+                FEYNMAN_TIMEOUT_SECONDS,
+            )
 
         if not answer:
             try:
