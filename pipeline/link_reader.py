@@ -17,13 +17,15 @@ Public surface:
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import io
 import json
 import logging
 import os
 import re
+import socket
 from dataclasses import dataclass
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 
@@ -76,6 +78,12 @@ SEARXNG_TIMEOUT_SECONDS = float(
 LINK_READER_SEARXNG_MAX_RESULTS = int(
     os.environ.get("LINK_READER_SEARXNG_MAX_RESULTS", "5")
 )
+LINK_READER_MAX_REDIRECTS = int(os.environ.get("LINK_READER_MAX_REDIRECTS", "5"))
+LINK_READER_VALIDATE_DNS = os.environ.get("LINK_READER_VALIDATE_DNS", "False").lower() in (
+    "1",
+    "true",
+    "yes",
+)
 
 
 # --- Result type ----------------------------------------------------------
@@ -98,6 +106,76 @@ class SourceResult:
 _URL_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 # Characters we always strip from the end of a candidate URL if present.
 _TRAILING_PUNCT = ".,);]'"
+_BLOCKED_HOSTNAMES = frozenset({"localhost", "localhost.localdomain"})
+
+
+def _looks_like_url(candidate: str) -> bool:
+    """True if `candidate` parses as an http(s) URL with a host."""
+    try:
+        parsed = urlparse(candidate)
+    except ValueError:
+        return False
+    return parsed.scheme in ("http", "https") and bool(parsed.hostname)
+
+
+def _is_blocked_ip(ip: ipaddress._BaseAddress) -> bool:
+    """Return True for addresses that should never be fetched from user input."""
+    return any(
+        (
+            ip.is_private,
+            ip.is_loopback,
+            ip.is_link_local,
+            ip.is_multicast,
+            ip.is_reserved,
+            ip.is_unspecified,
+        )
+    )
+
+
+def _url_block_reason(url: str) -> str | None:
+    """Validate a URL target before fetching it.
+
+    Blocks localhost, private/reserved IP ranges, link-local metadata addresses,
+    internal hostnames without dots, and hostnames that resolve to blocked IPs.
+    """
+    if not _looks_like_url(url):
+        return "blocked URL: invalid or unsupported URL"
+
+    parsed = urlparse(url)
+    host = parsed.hostname or ""
+    host_lc = host.lower().rstrip(".")
+    if host_lc in _BLOCKED_HOSTNAMES:
+        return f"blocked URL: internal hostname {host_lc}"
+
+    try:
+        ip = ipaddress.ip_address(host_lc.strip("[]"))
+    except ValueError:
+        ip = None
+    if ip is not None:
+        if _is_blocked_ip(ip):
+            return f"blocked URL: private or reserved IP {ip}"
+        return None
+
+    # Docker/internal service names are normally single-label names like
+    # `openwebui`, `litellm`, or `searxng`. Block them from user-supplied URLs.
+    if "." not in host_lc:
+        return f"blocked URL: internal hostname {host_lc}"
+
+    if not LINK_READER_VALIDATE_DNS:
+        return None
+
+    try:
+        infos = socket.getaddrinfo(host_lc, None, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        return f"blocked URL: DNS lookup failed for {host_lc}: {exc}"
+
+    for family, _socktype, _proto, _canonname, sockaddr in infos:
+        if family not in (socket.AF_INET, socket.AF_INET6):
+            continue
+        resolved = ipaddress.ip_address(sockaddr[0])
+        if _is_blocked_ip(resolved):
+            return f"blocked URL: {host_lc} resolves to private or reserved IP {resolved}"
+    return None
 
 
 
@@ -139,7 +217,8 @@ def extract_urls(text: str, max_urls: int) -> list[str]:
         if len(out) >= max_urls:
             break
         candidate = _strip_trailing_punct(match.group(0))
-
+        if not _looks_like_url(candidate):
+            continue
         if candidate in seen:
             continue
         seen.add(candidate)
@@ -606,64 +685,104 @@ async def fetch_url(
     by the GitHub handlers to attach an Authorization bearer when a token
     is configured).
 
-    Security note: v1 accepts any http(s) target. SSRF (private IPs, link-local,
-    cloud metadata at 169.254.169.254, etc.) is deferred. Add a blocklist here
-    before exposing this to untrusted input. See Task 4 wiring.
+    Security note: user-supplied targets are blocked when they point to
+    localhost, private/reserved IP ranges, link-local metadata addresses,
+    single-label internal hostnames, or DNS names resolving to blocked IPs.
+    Redirect locations are validated before following them.
     """
+    current_url = url
     headers = extra_headers or None
     try:
-        async with client.stream(
-            "GET", url, timeout=timeout, follow_redirects=True, headers=headers
-        ) as resp:
-            if resp.status_code >= 400:
+        for redirect_count in range(LINK_READER_MAX_REDIRECTS + 1):
+            blocked = _url_block_reason(current_url)
+            if blocked:
                 return SourceResult(
-                    url=url,
+                    url=current_url,
                     title=None,
                     text="",
-                    content_type=resp.headers.get("content-type", ""),
+                    content_type="",
                     ok=False,
-                    failure_reason=f"http {resp.status_code}",
+                    failure_reason=blocked,
                     bytes_read=0,
                 )
 
-            content_type = resp.headers.get("content-type", "")
+            async with client.stream(
+                "GET", current_url, timeout=timeout, follow_redirects=False, headers=headers
+            ) as resp:
+                if 300 <= resp.status_code < 400 and resp.headers.get("location"):
+                    if redirect_count >= LINK_READER_MAX_REDIRECTS:
+                        return SourceResult(
+                            url=current_url,
+                            title=None,
+                            text="",
+                            content_type=resp.headers.get("content-type", ""),
+                            ok=False,
+                            failure_reason="too many redirects",
+                            bytes_read=0,
+                        )
+                    current_url = urljoin(str(resp.url), resp.headers["location"])
+                    continue
 
-            cl = resp.headers.get("content-length")
-            if cl:
-                try:
-                    declared = int(cl)
-                except ValueError:
-                    declared = 0
-                if declared > max_bytes:
+                if resp.status_code >= 400:
                     return SourceResult(
-                        url=url,
+                        url=current_url,
                         title=None,
                         text="",
-                        content_type=content_type,
+                        content_type=resp.headers.get("content-type", ""),
                         ok=False,
-                        failure_reason=f"too large: {declared} bytes",
+                        failure_reason=f"http {resp.status_code}",
                         bytes_read=0,
                     )
 
-            chunks: list[bytes] = []
-            total = 0
-            async for chunk in resp.aiter_bytes():
-                total += len(chunk)
-                if total > max_bytes:
-                    return SourceResult(
-                        url=url,
-                        title=None,
-                        text="",
-                        content_type=content_type,
-                        ok=False,
-                        failure_reason=f"too large: >{max_bytes} bytes",
-                        bytes_read=total,
-                    )
-                chunks.append(chunk)
-            body = b"".join(chunks)
+                content_type = resp.headers.get("content-type", "")
+
+                cl = resp.headers.get("content-length")
+                if cl:
+                    try:
+                        declared = int(cl)
+                    except ValueError:
+                        declared = 0
+                    if declared > max_bytes:
+                        return SourceResult(
+                            url=current_url,
+                            title=None,
+                            text="",
+                            content_type=content_type,
+                            ok=False,
+                            failure_reason=f"too large: {declared} bytes",
+                            bytes_read=0,
+                        )
+
+                chunks: list[bytes] = []
+                total = 0
+                async for chunk in resp.aiter_bytes():
+                    total += len(chunk)
+                    if total > max_bytes:
+                        return SourceResult(
+                            url=current_url,
+                            title=None,
+                            text="",
+                            content_type=content_type,
+                            ok=False,
+                            failure_reason=f"too large: >{max_bytes} bytes",
+                            bytes_read=total,
+                        )
+                    chunks.append(chunk)
+                body = b"".join(chunks)
+                break
+        else:
+            return SourceResult(
+                url=current_url,
+                title=None,
+                text="",
+                content_type="",
+                ok=False,
+                failure_reason="too many redirects",
+                bytes_read=0,
+            )
     except (httpx.TimeoutException, httpx.HTTPError) as exc:
         return SourceResult(
-            url=url,
+            url=current_url,
             title=None,
             text="",
             content_type="",
@@ -693,7 +812,7 @@ async def fetch_url(
         text = text[:LINK_READER_MAX_CHARS_PER_SOURCE] + _TRUNCATION_MARKER
 
     return SourceResult(
-        url=url,
+        url=current_url,
         title=title,
         text=text,
         content_type=content_type,
@@ -799,6 +918,8 @@ async def fetch_with_fallback(
     """
     direct = await fetch_url(client, url)
     if direct.ok:
+        return direct
+    if direct.failure_reason and direct.failure_reason.startswith("blocked URL:"):
         return direct
     if not LINK_READER_FALLBACK_SEARCH_ENABLED:
         return direct

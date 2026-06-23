@@ -15,6 +15,7 @@ from link_reader import (
     _extract_pdf,
     _extract_text,
     _is_text_like,
+    _url_block_reason,
     extract_urls,
     fetch_sources,
     fetch_url,
@@ -87,6 +88,37 @@ def test_max_urls_cap() -> None:
 def test_ignores_non_http_schemes() -> None:
     text = "ftp://files.example/x mailto:a@b.com https://ok.example/y"
     assert extract_urls(text, max_urls=5) == ["https://ok.example/y"]
+
+
+def test_url_block_reason_blocks_localhost() -> None:
+    reason = _url_block_reason("http://localhost:8080/private")
+    assert reason is not None
+    assert "internal hostname" in reason
+
+
+def test_url_block_reason_blocks_private_ip() -> None:
+    reason = _url_block_reason("http://192.168.1.1/admin")
+    assert reason is not None
+    assert "private or reserved IP" in reason
+
+
+def test_url_block_reason_blocks_link_local_metadata() -> None:
+    reason = _url_block_reason("http://169.254.169.254/latest/meta-data")
+    assert reason is not None
+    assert "private or reserved IP" in reason
+
+
+def test_url_block_reason_blocks_single_label_host() -> None:
+    reason = _url_block_reason("http://openwebui:8080/api")
+    assert reason is not None
+    assert "internal hostname" in reason
+
+
+def test_url_block_reason_allows_public_hostname_without_dns_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(link_reader, "LINK_READER_VALIDATE_DNS", False)
+    assert _url_block_reason("https://example.com/article") is None
 
 
 # --- fetch_url (with httpx.MockTransport) ----------------------------------
@@ -190,6 +222,43 @@ async def test_fetch_url_connect_error() -> None:
     assert result.ok is False
     assert result.failure_reason is not None
     assert result.failure_reason.startswith("fetch failed:")
+
+
+@pytest.mark.asyncio
+async def test_fetch_url_blocks_private_target_before_request() -> None:
+    called: list[bool] = []
+
+    async def _route(request: httpx.Request) -> httpx.Response:
+        called.append(True)
+        return httpx.Response(200, content=b"should not happen")
+
+    client = _client(_route)
+    async with client as c:
+        result = await fetch_url(c, "http://127.0.0.1:8080/secret")
+    assert result.ok is False
+    assert result.failure_reason is not None
+    assert result.failure_reason.startswith("blocked URL:")
+    assert called == []
+
+
+@pytest.mark.asyncio
+async def test_fetch_url_blocks_redirect_to_private_target() -> None:
+    seen: list[str] = []
+
+    async def _route(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        return httpx.Response(
+            302,
+            headers={"location": "http://127.0.0.1:8080/secret"},
+        )
+
+    client = _client(_route)
+    async with client as c:
+        result = await fetch_url(c, "https://example.com/redirect")
+    assert result.ok is False
+    assert result.failure_reason is not None
+    assert "blocked URL" in result.failure_reason
+    assert seen == ["https://example.com/redirect"]
 
 
 @pytest.mark.asyncio
@@ -1258,6 +1327,24 @@ async def test_fetch_with_fallback_uses_searxng_on_404() -> None:
     assert "https://example.com/missing" in result.title
     # SearXNG was queried with the failing URL.
     assert seen_queries == ["https://example.com/missing"]
+
+
+@pytest.mark.asyncio
+async def test_fetch_with_fallback_does_not_search_blocked_urls() -> None:
+    searxng_called: list[bool] = []
+
+    async def _route(request: httpx.Request) -> httpx.Response:
+        if "/search" in str(request.url):
+            searxng_called.append(True)
+        return httpx.Response(200, content=b'{"results":[]}')
+
+    transport = httpx.MockTransport(_route)
+    async with httpx.AsyncClient(transport=transport) as c:
+        result = await fetch_with_fallback(c, "http://127.0.0.1:8080/secret")
+    assert result.ok is False
+    assert result.failure_reason is not None
+    assert result.failure_reason.startswith("blocked URL:")
+    assert searxng_called == []
 
 
 @pytest.mark.asyncio

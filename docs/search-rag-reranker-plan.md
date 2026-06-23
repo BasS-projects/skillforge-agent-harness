@@ -1,5 +1,14 @@
 # End-to-End Search/RAG Flow With Optional Reranker
 
+## Status
+
+Core pipeline-owned search/RAG is fully implemented and validated.
+
+- Implemented: `pipeline/search_rag.py`, `pipeline/app.py` wiring, `SEARCH_RAG_*` env defaults, direct URL result merging, source context assembly, response tags, and the optional `reranker` sidecar.
+- Verified: `uv run --project pipeline pytest pipeline/tests/` passes with 150 tests on 2026-06-23, closing out all validation gaps (reranker sidecar tests, full search parsing/ranking rules, mocked e2e integration, and verifier source rules).
+- Docs note: the design below is retained as the intended behavior.
+- Deviations from original plan: The `RERANKER_KEEP_K` config parameter was dropped in favor of using `RERANKER_TOP_N` for how many documents the reranker should return, and applying `SEARCH_RAG_KEEP_K` uniformly at the end of the context assembly phase for both heuristic and reranked paths.
+
 ## Summary
 
 Add a pipeline-owned search and retrieval flow so the local assistant does not depend only on OpenWebUI web-search snippets. The intended flow is:
@@ -47,11 +56,11 @@ The stack already has:
 - Base prompt rules for evidence-first answers, citations, freshness, and conflict resolution.
 - A verifier pass after assistant generation.
 
-The missing piece is pipeline-owned orchestration:
+Implemented core pipeline-owned orchestration:
 
-- The pipeline does not yet call SearXNG directly for freshness-sensitive questions.
-- Search results are not yet normalized, ranked, fetched, and assembled into source context by the pipeline.
-- Reranking is not yet available as an optional relevance filter.
+- The pipeline calls SearXNG directly for research skills and freshness-sensitive questions.
+- Search results are normalized, heuristically ranked, deep-fetched through the link reader, and assembled into untrusted source context.
+- Reranking is available as an optional sidecar behind `RERANKER_ENABLED` and the `research` compose profile.
 
 ## End-to-End Flow
 
@@ -234,7 +243,7 @@ If reranker fails:
 
 Select final sources up to `SEARCH_RAG_KEEP_K`, default `4`.
 
-The source context should be one system message inserted before the assistant call.
+The source context should be one untrusted user-role reference message inserted before the assistant call.
 
 Each source block should include:
 
