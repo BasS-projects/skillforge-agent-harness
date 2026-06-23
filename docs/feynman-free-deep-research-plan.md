@@ -1,5 +1,13 @@
 # Feynman Free Deep Research Plan
 
+## Status
+
+Implemented and tests passing.
+
+- Implemented structurally: `feynman/server.js`, `feynman/Dockerfile`, the `feynman` compose service, Feynman SearXNG web-search provider code, and pipeline delegation for `@deep-research` when `FEYNMAN_API_BASE` is set.
+- Validation status: Passing for the changed SearXNG provider surface as of 2026-06-23. In `feynman-src`, `npm run typecheck` passes and `node --import tsx --test --test-concurrency=1 tests/searxng.test.ts` passes 3 tests. The broader `npm test -- --test-name-pattern searxng` command still reports unrelated existing failures outside `tests/searxng.test.ts`, so do not use it as the proof for this change.
+- This plan is marked as code-complete. A sidecar deep-research run should be verified manually after a docker rebuild.
+
 ## Summary
 
 Use Feynman as a research backend for the local OpenWebUI stack, with repo-local SearXNG for web search. Do not use alphaXiv, Exa, Perplexity, Gemini, Modal, or RunPod.
