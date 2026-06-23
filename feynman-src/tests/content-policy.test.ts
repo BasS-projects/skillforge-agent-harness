@@ -68,7 +68,7 @@ test("deepresearch workflow requires durable artifacts even when blocked", () =>
 	assert.match(deepResearchPrompt, /Do not answer by describing the protocol/i);
 	assert.match(deepResearchPrompt, /degraded mode/i);
 	assert.match(deepResearchPrompt, /Verification: BLOCKED/i);
-	assert.match(deepResearchPrompt, /Never end with only an explanation in chat after plan approval/i);
+	assert.match(deepResearchPrompt, /Never end with only an explanation in chat once execution begins/i);
 });
 
 test("research workflows use real web-search tool names and grant them to evidence agents", () => {
@@ -83,7 +83,7 @@ test("research workflows use real web-search tool names and grant them to eviden
 	assert.match(deepResearchPrompt, /do not call `search_web`/i);
 	assert.match(deepResearchPrompt, /Fetch URLs with `fetch_content`/i);
 	assert.match(deepResearchPrompt, /do not call bare `fetch`/i);
-	assert.match(deepResearchPrompt, /do not invent an `alpha_search` tool/i);
+	assert.match(deepResearchPrompt, /Do not use alphaXiv.*`alpha_search`.*`alpha_get_paper`/i);
 	assert.match(deepResearchPrompt, /Do not use `Task` as an agent dispatcher/i);
 
 	for (const [label, content] of [
@@ -108,13 +108,12 @@ test("workflow prompts start with the shared tool discipline block", () => {
 	}
 });
 
-test("deepresearch asks for confirmation after planning before execution", () => {
+test("deepresearch continues after planning unless plan review was requested", () => {
 	const deepResearchPrompt = readFileSync(join(repoRoot, "prompts", "deepresearch.md"), "utf8");
 
-	assert.match(deepResearchPrompt, /stop and ask for explicit confirmation before gathering evidence/i);
-	assert.match(deepResearchPrompt, /Proceed with this deep research plan\?/i);
-	assert.match(deepResearchPrompt, /Do not run searches, fetch sources, spawn subagents, draft, cite, review, or deliver final artifacts until the user confirms/i);
-	assert.match(deepResearchPrompt, /update `outputs\/\.plans\/<slug>\.md` first, then ask for confirmation again/i);
+	assert.match(deepResearchPrompt, /continue immediately/i);
+	assert.match(deepResearchPrompt, /unless the user explicitly requested plan review/i);
+	assert.doesNotMatch(deepResearchPrompt, /stop and ask for explicit confirmation before gathering evidence/i);
 });
 
 test("deepresearch citation and review stages are sequential and avoid giant edits", () => {
@@ -166,7 +165,7 @@ test("deepresearch keeps subagent tool calls small and skips subagents for narro
 	assert.match(deepResearchPrompt, /Record the exact search terms used/i);
 	assert.match(deepResearchPrompt, /outputs\/\.drafts\/<slug>-research-direct\.md/i);
 	assert.match(deepResearchPrompt, /outputs\/\.drafts\/<slug>-verification\.md/i);
-	assert.match(deepResearchPrompt, /Do not call `alpha_get_paper`/i);
+	assert.match(deepResearchPrompt, /`alpha_get_paper`/i);
 	assert.match(deepResearchPrompt, /do not fetch `\.pdf` URLs/i);
 	assert.match(deepResearchPrompt, /Keep `subagent` tool-call JSON small and valid/i);
 	assert.match(deepResearchPrompt, /write a per-researcher brief first/i);

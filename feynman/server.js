@@ -30,6 +30,13 @@ const configModel = spawnSync('npx', ['tsx', 'src/index.ts', 'model', 'set', mod
 });
 console.log(configModel.stdout.toString());
 
+const UNATTENDED_SUFFIX =
+    ' [Unattended backend run from the OpenWebUI pipeline sidecar. Continue immediately after writing the plan; do not ask for confirmation.]';
+
+app.get('/health', (_req, res) => {
+    res.json({ status: 'ok' });
+});
+
 app.post('/deepresearch', (req, res) => {
     const topic = req.body.topic;
     if (!topic) {
@@ -38,7 +45,9 @@ app.post('/deepresearch', (req, res) => {
 
     console.log(`Starting deep research for topic: ${topic}`);
 
-    const child = spawn('npx', ['tsx', 'src/index.ts', '--prompt', `/deepresearch ${topic}`], {
+    const prompt = `/deepresearch ${topic}${UNATTENDED_SUFFIX}`;
+
+    const child = spawn('npx', ['tsx', 'src/index.ts', '--prompt', prompt], {
         cwd: '/app/feynman-src',
         env
     });

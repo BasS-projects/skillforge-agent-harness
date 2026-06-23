@@ -77,7 +77,7 @@ export function registerSearxngTools(pi: ExtensionAPI): void {
 			} catch (error: any) {
 				return {
 					content: [{ type: "text", text: `Search failed: ${error.message}` }],
-					details: { error: error.message },
+					details: { answer: "", results: [], inlineContent: [], error: error.message },
 				};
 			}
 		},

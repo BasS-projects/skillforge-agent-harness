@@ -31,7 +31,7 @@ Every run must leave these files on disk:
 - `outputs/<slug>.md` or `papers/<slug>.md`
 - `outputs/<slug>.provenance.md` or `papers/<slug>.provenance.md`
 
-After the user approves the plan, if any capability fails, continue in degraded mode and still write a blocked or partial final output and provenance sidecar. Never end with chat-only output after plan approval. Never end with only an explanation in chat after plan approval. Use `Verification: BLOCKED` when verification could not be completed.
+Once execution begins, if any capability fails, continue in degraded mode and still write a blocked or partial final output and provenance sidecar. Never end with chat-only output once execution begins. Never end with only an explanation in chat once execution begins. Use `Verification: BLOCKED` when verification could not be completed.
 
 ## Step 1: Plan
 
@@ -47,11 +47,7 @@ Make the scale decision before assigning owners in the plan. If the topic is a n
 
 Also save the plan with `memory_remember` using key `deepresearch.<slug>.plan` if that tool is available. If it is not available, continue without it.
 
-After writing the plan, stop and ask for explicit confirmation before gathering evidence. Summarize the plan briefly and ask:
-
-`Proceed with this deep research plan? Reply "yes" to continue, or tell me what to change.`
-
-Do not run searches, fetch sources, spawn subagents, draft, cite, review, or deliver final artifacts until the user confirms. If the user requests changes, update `outputs/.plans/<slug>.md` first, then ask for confirmation again.
+After writing the plan, briefly summarize it to the user and continue immediately. Do not ask for confirmation or wait for a proceed response unless the user explicitly requested plan review. If the user requests changes before evidence gathering, update `outputs/.plans/<slug>.md` first, then continue.
 
 ## Step 2: Scale
 
