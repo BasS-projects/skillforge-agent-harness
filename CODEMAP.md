@@ -1,17 +1,22 @@
-# CODEMAP
+# SkillForge Agent Harness CODEMAP
 
-This map reflects the current stack after the pipeline/native-skill change and the optional Hermes-primary rollout path.
+This map reflects the implemented `skillforge-chat-harness` milestone inside
+the broader SkillForge Agent Harness vision. Graph-guided knowledge and
+session-to-skill review workflows remain future work unless listed below.
 
 ## Runtime Flow
 
 ```text
 OpenWebUI -> pipeline -> LiteLLM -> provider API
-          -> SearXNG for web search
+          -> SearXNG + Valkey for reliable web search
           -> OpenWebUI SQLite volume for users, chats, API keys, native skills
 
 Optional Hermes-primary mode:
 OpenWebUI -> pipeline -> external Hermes Agent API -> Hermes memory + skills + safe tools
           -> pipeline -> LiteLLM -> provider API (fallback assistant)
+
+Optional Feynman research tools:
+Feynman -> SearXNG -> cached search results
 
 km-exporter -> OpenWebUI export API -> Obsidian vault
             -> optional OpenWebUI Knowledge upload
@@ -21,10 +26,10 @@ km-exporter -> OpenWebUI export API -> Obsidian vault
 
 | Path | Purpose |
 |------|---------|
-| `docker-compose.yml` | Defines `litellm`, `pipeline`, `openwebui`, `searxng`, `portal`, `km-exporter`, and `reranker`; mounts prompts and seed scripts into containers. |
+| `docker-compose.yml` | Defines `litellm`, `pipeline`, `openwebui`, `valkey`, `searxng`, `portal`, `feynman`, `km-exporter`, and `reranker`; mounts prompts, search configuration, and seed scripts into containers. |
 | `docker-compose.hermes.yml` | Optional compose override that makes `hermes-agent` the default OpenWebUI model while keeping OpenWebUI routed through the pipeline. |
 | `.env.example` | Environment contract for ports, Tailscale bind addresses, provider keys, model aliases, auth, compaction, and KM exporter settings. |
-| `README.md` | Operator guide: quick start, auth, Conduit limitations, skills, services, smoke checks. |
+| `README.md` | Project positioning and operator guide: current scope, quick start, auth, skills, services, and smoke checks. |
 | `litellm/config.yaml` | LiteLLM aliases: `assistant`, `classifier`, `verifier`, all backed by env-selected provider models. |
 | `pyproject.toml` | Test configuration for `km-exporter/tests`. |
 | `tailscale/serve.sh` | Optional Tailscale container boot wrapper; starts Tailscale and serves portal, OpenWebUI, and SearXNG on the tailnet. |
@@ -34,7 +39,7 @@ km-exporter -> OpenWebUI export API -> Obsidian vault
 | Path | Purpose |
 |------|---------|
 | `pipeline/app.py` | FastAPI OpenAI-compatible service. Exposes `/v1/models` with `hermes-agent` and `assistant`, and `/v1/chat/completions`. Handles auth, link reading, skill selection, pipeline-owned search/RAG orchestration, classifier fallback, verifier tags, token estimates, compaction, and Hermes forwarding. |
-| `pipeline/search_rag.py` | Pipeline-owned search orchestration, candidate normalization, heuristic pre-rank, deep-fetch orchestration, optional reranking. |
+| `pipeline/search_rag.py` | Pipeline-owned search orchestration, bounded query cache, concurrent-request de-duplication, candidate normalization, heuristic pre-rank, deep-fetch orchestration, and optional reranking. |
 | `pipeline/Dockerfile` | Builds the pipeline service image with `uvicorn`. |
 | `pipeline/requirements.txt` | Runtime Python dependencies for the pipeline. |
 

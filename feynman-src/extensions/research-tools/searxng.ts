@@ -21,6 +21,33 @@ function buildSearchUrl(searxngUrl: string, query: string): URL {
 	return searchUrl;
 }
 
+const queryCache = new Map<string, { timestamp: number, results: any[] }>();
+const CACHE_TTL_MS = 600 * 1000; // 10 minutes
+const CACHE_MAX_ENTRIES = 256;
+
+function pruneQueryCache(now: number, maxEntries = CACHE_MAX_ENTRIES): void {
+	for (const [key, entry] of queryCache) {
+		if (now - entry.timestamp >= CACHE_TTL_MS) {
+			queryCache.delete(key);
+		}
+	}
+
+	while (queryCache.size > maxEntries) {
+		let oldestKey = "";
+		let oldestTs = Number.POSITIVE_INFINITY;
+		for (const [key, entry] of queryCache) {
+			if (entry.timestamp < oldestTs) {
+				oldestTs = entry.timestamp;
+				oldestKey = key;
+			}
+		}
+		if (!oldestKey) {
+			break;
+		}
+		queryCache.delete(oldestKey);
+	}
+}
+
 export function registerSearxngTools(pi: ExtensionAPI): void {
 	// Only override web_search if searxng is configured
 	const configPath = process.env.FEYNMAN_WEB_SEARCH_CONFIG || process.env.PI_WEB_SEARCH_CONFIG || defaultWebSearchConfigPath();
@@ -48,6 +75,20 @@ export function registerSearxngTools(pi: ExtensionAPI): void {
 		}),
 		async execute(_toolCallId, params) {
 			try {
+				const now = Date.now();
+				pruneQueryCache(now);
+				const cacheKey = `${searxngUrl}:${params.query.trim().toLowerCase()}`;
+				if (queryCache.has(cacheKey)) {
+					const cached = queryCache.get(cacheKey)!;
+					if (now - cached.timestamp < CACHE_TTL_MS) {
+						const formatted = cached.results.map((r: any, i: number) => `[${i + 1}] ${r.title}\nURL: ${r.link}\nSnippet: ${r.snippet}\n`).join("\n");
+						return {
+							content: [{ type: "text", text: formatted || "No results found (cached)." }],
+							details: { answer: "", results: cached.results, inlineContent: [] },
+						};
+					}
+				}
+
 				const searchUrl = buildSearchUrl(searxngUrl, params.query);
 
 				const response = await fetch(searchUrl.toString(), {
@@ -57,6 +98,13 @@ export function registerSearxngTools(pi: ExtensionAPI): void {
 				});
 
 				if (!response.ok) {
+					if (response.status === 429) {
+						console.warn(`SearXNG returned 429 Too Many Requests for query "${params.query}". Upstream might be rate-limiting.`);
+						return {
+							content: [{ type: "text", text: "Search temporarily rate-limited by upstream engines. Returning 0 results." }],
+							details: { answer: "", results: [], inlineContent: [] },
+						};
+					}
 					throw new Error(`SearXNG request failed: ${response.status} ${response.statusText}`);
 				}
 
@@ -67,6 +115,13 @@ export function registerSearxngTools(pi: ExtensionAPI): void {
 					link: r.url,
 					snippet: r.content || r.snippet || "",
 				}));
+
+				if (results.length === 0) {
+					console.warn(`SearXNG returned 0 results for query "${params.query}". Upstream engines may be rate-limiting.`);
+				}
+
+				queryCache.set(cacheKey, { timestamp: now, results });
+				pruneQueryCache(now);
 
 				const formatted = results.map((r: any, i: number) => `[${i + 1}] ${r.title}\nURL: ${r.link}\nSnippet: ${r.snippet}\n`).join("\n");
 
@@ -83,3 +138,16 @@ export function registerSearxngTools(pi: ExtensionAPI): void {
 		},
 	});
 }
+
+/** Test helpers for cache pruning behavior. */
+export function clearSearxngQueryCacheForTests(): void {
+	queryCache.clear();
+}
+
+export function searxngQueryCacheSizeForTests(): number {
+	return queryCache.size;
+}
+
+export const searxngQueryCacheForTests = queryCache;
+
+export { pruneQueryCache, CACHE_TTL_MS, CACHE_MAX_ENTRIES };

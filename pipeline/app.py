@@ -520,6 +520,10 @@ async def list_models() -> dict[str, Any]:
                 "name": HERMES_MODEL,
                 "object": "model",
                 "owned_by": "pipeline-hermes",
+                # Advertise web_search so OpenWebUI surfaces the globe toggle.
+                # Hermes itself searches via native web.search_backend (see docs).
+                "capabilities": {"web_search": True},
+                "defaultFeatureIds": ["web_search"],
             },
             {
                 "id": ASSISTANT_MODEL,

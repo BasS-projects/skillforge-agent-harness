@@ -2,7 +2,7 @@
   {
     "name": "OpenWebUI",
     "description": "Main chat UI connected to LiteLLM and web search.",
-    "url": "http://{host}:3000",
+    "url": "http://{host}:3000/?v=openwebui-0.9.6",
     "group": "AI"
   },
   {

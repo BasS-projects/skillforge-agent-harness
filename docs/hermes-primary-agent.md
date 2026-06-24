@@ -120,6 +120,71 @@ Let Hermes learn skills from repeated usage first. Do not auto-import every exis
 
 Port a pipeline skill into Hermes only when it is still useful as a procedural workflow in the Hermes profile. Prefer research, writing, and conversation workflows before anything operational.
 
+## Web Search
+
+Hermes ships a native `web_search` tool (SearXNG, Brave, Firecrawl, DDGS, etc.).
+Configure it in the Hermes profile — do **not** route search through the pipeline.
+
+### Hermes native SearXNG (recommended)
+
+Set the search backend in profile config and put the instance URL in the profile
+`.env` (Hermes reads `SEARXNG_URL` from `.env` only):
+
+```bash
+openwebui config set web.search_backend searxng
+
+# ~/.hermes/profiles/openwebui/.env
+# SEARXNG_PORT defaults to 8080; this project often uses 18084 on OrbStack.
+SEARXNG_URL=http://127.0.0.1:18084
+
+openwebui gateway restart
+```
+
+Hermes reads `web.search_backend` first, then falls back to `web.backend`.
+
+SearXNG is search-only. Pair it with an extract backend if you need full pages:
+
+```bash
+openwebui config set web.extract_backend firecrawl
+# or tavily, exa, parallel — set the matching API key in the profile .env
+```
+
+Verify the tool is active:
+
+```bash
+openwebui config show
+openwebui config check
+openwebui tools list | rg -i 'web_search|searxng'
+curl -s "http://127.0.0.1:${SEARXNG_PORT:-8080}/search?q=test&format=json" | jq '.results | length'
+```
+
+### OpenWebUI + pipeline pre-search
+
+OpenWebUI still has its own SearXNG integration (`SEARXNG_QUERY_URL` in
+`docker-compose.yml`) and the pipeline may inject `search_rag` context before
+forwarding to Hermes. That is separate from Hermes calling `web_search` during
+a multi-turn conversation.
+
+The pipeline advertises `capabilities: {web_search: true}` on `hermes-agent` so
+OpenWebUI shows the globe toggle. The pipeline service is **not** published on a
+host port — only OpenWebUI (`3000`), SearXNG (`SEARXNG_PORT`), and Hermes
+(`8642`) are reachable from the host.
+
+### Smoke checks
+
+```bash
+# 1. SearXNG reachable from host
+curl -s "http://127.0.0.1:${SEARXNG_PORT:-8080}/search?q=test&format=json" | jq '.results | length'
+
+# 2. Hermes profile has search backend configured
+openwebui config show
+openwebui config check
+# Confirm web.search_backend is searxng and SEARXNG_URL is set in profile .env
+
+# 3. Ask Hermes to search in OpenWebUI
+# Expected: Hermes calls native web_search and reports results
+```
+
 ## Smoke Checks
 
 Hermes API:
