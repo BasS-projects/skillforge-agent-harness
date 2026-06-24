@@ -1,16 +1,47 @@
-# OpenWebUI + LiteLLM + Web Search + Obsidian KM
+# SkillForge Agent Harness
 
-Localhost-first chat stack:
+SkillForge Agent Harness is a chat-first personal AI harness for current web
+research, source-grounded comparison, Markdown knowledge capture, and
+reviewable skills.
+
+This repository currently implements the first milestone,
+`skillforge-chat-harness`:
 
 OpenWebUI -> pipeline -> LiteLLM -> provider API models
 
-OpenWebUI also uses local SearXNG for web search. The pipeline provides the single user-facing `assistant` model, internal skill routing, verifier tags, and context compaction. A scheduled Python exporter reads OpenWebUI chat history, writes curated Obsidian notes, and can upload those notes into an OpenWebUI Knowledge collection.
+OpenWebUI also uses local SearXNG and Valkey for reliable web search. The
+pipeline provides the single user-facing `assistant` model, internal skill
+routing, verifier tags, search/RAG, and context compaction. A scheduled Python
+exporter reads OpenWebUI chat history, writes curated Obsidian notes, and can
+upload those notes into an OpenWebUI Knowledge collection.
 
 The pipeline also reads URLs the user pastes into a message, fetches them with bounded timeouts/bytes, and injects source context into the assistant call. See [Free Self-Hosted Link Reader](docs/link-reader.md).
 
 Optional Hermes-primary mode makes Hermes Agent the default model behind OpenWebUI, but still routes through the pipeline so pasted URLs, GitHub repos, skills, compaction, and verifier tags work. The pipeline `assistant` remains available as a fallback. See [Hermes Primary Learning Chat Agent](docs/hermes-primary-agent.md).
 
 The optional service launcher is a static page with links to user-facing services.
+
+## Vision and Current Scope
+
+The broader SkillForge direction is a Jarvis-like personal AI sidecar that can
+turn repeated research workflows into human-reviewable skills while keeping
+current source evidence, RAG, graph knowledge, personal memory, and shareable
+skills separate.
+
+Implemented now:
+
+- chat-first OpenWebUI experience with model routing and optional Hermes mode
+- current web research through SearXNG with rate-limit protection and caching
+- deep-fetching search/RAG, pasted-link reading, source context, and verifier tags
+- Markdown/Obsidian export and optional OpenWebUI Knowledge upload
+- curated native skills and pipeline skill routing
+
+Planned, not yet implemented as the full vision:
+
+- structured claim and decision notes with freshness metadata
+- lightweight graph-guided retrieval over sources, claims, and decisions
+- session-to-skill suggestions, review queues, and sanitized skill export
+- explicit private, team, and public skill-governance boundaries
 
 ## Quick Start
 
@@ -28,19 +59,15 @@ The optional service launcher is a static page with links to user-facing service
    - set `OPENWEBUI_ADMIN_PASSWORD` (the email+password login)
    - leave `OPENWEBUI_API_KEY` empty for the first boot; it is the exporter's key, separate from browser login, Conduit JWT login, and `OPENWEBUI_AUTH_KEY`
 
-3. Start the UI, LiteLLM, and SearXNG:
+3. Start the UI, LiteLLM, Valkey, and SearXNG:
 
    ```bash
-   docker compose up -d portal litellm searxng openwebui
+   docker compose up -d portal litellm valkey searxng openwebui
    ```
 
    The optional Tailscale sidecar is not part of the default startup path.
    Use host Tailscale DNS/IP with the published ports unless you explicitly
    want a separate container node.
-
-   ```bash
-   docker compose up -d portal litellm searxng openwebui
-   ```
 
 4. Open the launcher:
 
@@ -113,13 +140,18 @@ The launcher supports `{host}` in `portal/services.json`, so service buttons aut
 
 ### Tailscale DNS Note
 
-Use the host machine's Tailscale DNS name or IP for normal access, for example:
+Use the host machine's full MagicDNS name or Tailscale IP for normal access:
 
 ```text
-http://your-machine:3000
-http://your-machine:3010
-http://your-machine:18084
+http://your-machine.your-tailnet.ts.net:3000/?v=openwebui-0.9.6
+http://your-machine.your-tailnet.ts.net:3010
+http://your-machine.your-tailnet.ts.net:18084
 ```
+
+The `?v=` value on the OpenWebUI link is a frontend cache-busting marker. Bump
+it when upgrading the pinned OpenWebUI frontend image so Safari and Chrome do
+not reuse an incompatible SvelteKit module graph. It does not clear sessions
+or chat history.
 
 The previous `custom-chatbot` sidecar DNS node is intentionally not part of the
 default flow. The sidecar keeps its Tailscale identity in a Docker volume; if
@@ -158,7 +190,11 @@ In addition to OpenWebUI's snippet search, the **pipeline** implements a deep-fe
 
 If the `research` Docker compose profile is active, an optional cross-encoder reranker is used to score the fetched results before passing them to the model.
 
-This flow is fully implemented and covered by 150 pipeline tests. See `docs/search-rag-reranker-plan.md` for design and `docs/search-rag-reranker-implementation-plan.md` for the completed rollout checklist.
+This flow is implemented with focused pipeline and frontend regression tests
+for caching, request de-duplication, rate limits, empty results, and cache
+cleanup. See `docs/search-rag-reranker-plan.md` for design and
+`docs/search-rag-reranker-implementation-plan.md` for the completed rollout
+checklist.
 
 ### Headscale Migration Notes
 

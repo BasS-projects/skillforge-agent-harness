@@ -81,10 +81,24 @@ services:
       - "${PORTAL_BIND_ADDR:-127.0.0.1}:${PORTAL_PORT:-3010}:8000"
     restart: unless-stopped
 
+  valkey:
+    image: valkey/valkey@sha256:4963247afc4cd33c7d3b2d2816b9f7f8eeebab148d29056c2ca4d7cbc966f2d9
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+
   searxng:
-    image: searxng/searxng:latest
+    image: searxng/searxng@sha256:4baf815fff29c6ba8b2f41625deea54f8b1e9371d5c670ca510eebc7d0153883
+    depends_on:
+      valkey:
+        condition: service_healthy
     volumes:
       - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
+      - ./searxng/limiter.toml:/etc/searxng/limiter.toml:ro
     ports:
       - "${SEARXNG_BIND_ADDR:-127.0.0.1}:${SEARXNG_PORT:-8080}:8080"
     restart: unless-stopped
@@ -120,7 +134,7 @@ services:
     restart: unless-stopped
 
   openwebui:
-    image: ghcr.io/open-webui/open-webui:main
+    image: ghcr.io/open-webui/open-webui@sha256:7f1b0a1a50cfbac23da3b16f96bc968fd757b26dc9e54e93813d61768ea9184e
     environment:
       OPENAI_API_BASE_URL: http://pipeline:8000/v1
       OPENAI_API_KEY: ${LITELLM_MASTER_KEY:-sk-change-me-local-litellm}

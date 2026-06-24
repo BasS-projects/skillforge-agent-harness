@@ -12,6 +12,7 @@ import asyncio
 import logging
 import os
 import re
+import time
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse, urlunparse
@@ -130,6 +131,31 @@ def build_queries(user_text: str) -> list[str]:
 
     return queries[:SEARCH_RAG_MAX_QUERIES]
 
+_QUERY_CACHE: dict[str, tuple[float, list[dict]]] = {}
+_CACHE_TTL = 600  # 10 minutes
+_CACHE_MAX_ENTRIES = 256
+_QUERY_LOCKS: dict[str, asyncio.Lock] = {}
+_GLOBAL_LOCK = asyncio.Lock()
+
+def _prune_query_cache(now: float) -> None:
+    """Drop expired entries, bound cache size, and remove orphan locks."""
+    expired = [key for key, (ts, _) in _QUERY_CACHE.items() if now - ts >= _CACHE_TTL]
+    for key in expired:
+        _QUERY_CACHE.pop(key, None)
+        _QUERY_LOCKS.pop(key, None)
+
+    while len(_QUERY_CACHE) > _CACHE_MAX_ENTRIES:
+        oldest = min(_QUERY_CACHE, key=lambda key: _QUERY_CACHE[key][0])
+        _QUERY_CACHE.pop(oldest, None)
+        _QUERY_LOCKS.pop(oldest, None)
+
+    for key in list(_QUERY_LOCKS):
+        if key in _QUERY_CACHE:
+            continue
+        lock = _QUERY_LOCKS.get(key)
+        if lock is not None and not lock.locked():
+            _QUERY_LOCKS.pop(key, None)
+
 async def search_searxng(client: httpx.AsyncClient, queries: list[str]) -> list[SearchCandidate]:
     if not SEARXNG_BASE_URL:
         return []
@@ -140,18 +166,43 @@ async def search_searxng(client: httpx.AsyncClient, queries: list[str]) -> list[
 
     for query in queries:
         try:
-            params = {"q": query, "format": "json"}
-            if SEARCH_RAG_TIME_RANGE:
-                params["time_range"] = SEARCH_RAG_TIME_RANGE
+            cache_key = f"{SEARXNG_BASE_URL}:{query.strip().lower()}:{SEARCH_RAG_TIME_RANGE}"
 
-            resp = await client.get(
-                f"{SEARXNG_BASE_URL}/search",
-                params=params,
-                timeout=SEARCH_RAG_TIMEOUT_SECONDS,
-            )
-            resp.raise_for_status()
-            payload = resp.json()
-            results = payload.get("results", [])
+            async with _GLOBAL_LOCK:
+                _prune_query_cache(time.time())
+                if cache_key not in _QUERY_LOCKS:
+                    _QUERY_LOCKS[cache_key] = asyncio.Lock()
+                query_lock = _QUERY_LOCKS[cache_key]
+
+            results: list[dict] = []
+            try:
+                async with query_lock:
+                    now = time.time()
+                    if cache_key in _QUERY_CACHE and (now - _QUERY_CACHE[cache_key][0] < _CACHE_TTL):
+                        results = _QUERY_CACHE[cache_key][1]
+                        log.debug("Using cached results for query %r", query)
+                    else:
+                        params = {"q": query, "format": "json"}
+                        if SEARCH_RAG_TIME_RANGE:
+                            params["time_range"] = SEARCH_RAG_TIME_RANGE
+
+                        resp = await client.get(
+                            f"{SEARXNG_BASE_URL}/search",
+                            params=params,
+                            timeout=SEARCH_RAG_TIMEOUT_SECONDS,
+                        )
+                        resp.raise_for_status()
+                        payload = resp.json()
+                        results = payload.get("results", [])
+
+                        if not results:
+                            log.info("SearXNG returned 0 results for query %r. Upstream engines may be rate-limiting.", query)
+
+                        _QUERY_CACHE[cache_key] = (now, results)
+                        _prune_query_cache(now)
+            finally:
+                async with _GLOBAL_LOCK:
+                    _prune_query_cache(time.time())
 
             for item in results:
                 if not isinstance(item, dict):
@@ -187,6 +238,11 @@ async def search_searxng(client: httpx.AsyncClient, queries: list[str]) -> list[
                 if len(candidates) >= SEARCH_RAG_MAX_RESULTS:
                     return candidates
 
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 429:
+                log.warning("SearXNG returned 429 Too Many Requests for query %r.", query)
+            else:
+                log.warning("search_searxng failed for query %r: %s", query, exc)
         except Exception as exc:
             log.warning("search_searxng failed for query %r: %s", query, exc)
 

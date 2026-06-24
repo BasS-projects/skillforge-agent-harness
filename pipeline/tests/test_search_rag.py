@@ -8,6 +8,7 @@ Covers:
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -16,6 +17,12 @@ import httpx
 import pytest
 
 import search_rag
+
+
+@pytest.fixture(autouse=True)
+def _clear_search_cache() -> None:
+    search_rag._QUERY_CACHE.clear()
+    search_rag._QUERY_LOCKS.clear()
 
 
 def _client(handler: Any) -> httpx.AsyncClient:
@@ -350,6 +357,146 @@ async def test_search_searxng_normalizes_json_results() -> None:
     assert candidates[0].url == "https://a.example/page"
     assert candidates[0].title == "Page A"
     assert candidates[0].snippet == "snippet A"
+
+
+@pytest.mark.asyncio
+async def test_search_searxng_caches_repeated_query() -> None:
+    request_count = 0
+    payload = _searxng_results(
+        _searxng_item("https://example.com/page", "Page", "snippet"),
+    )
+
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal request_count
+        request_count += 1
+        return httpx.Response(200, json=payload)
+
+    async with _client(_handler) as client:
+        first = await search_rag.search_searxng(client, ["Cache Me"])
+        second = await search_rag.search_searxng(client, [" cache me "])
+
+    assert request_count == 1
+    assert [candidate.url for candidate in first] == [candidate.url for candidate in second]
+
+
+@pytest.mark.asyncio
+async def test_search_searxng_debounces_concurrent_query() -> None:
+    request_count = 0
+    payload = _searxng_results(
+        _searxng_item("https://example.com/page", "Page", "snippet"),
+    )
+
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal request_count
+        request_count += 1
+        await asyncio.sleep(0.01)
+        return httpx.Response(200, json=payload)
+
+    async with _client(_handler) as client:
+        first, second = await asyncio.gather(
+            search_rag.search_searxng(client, ["same query"]),
+            search_rag.search_searxng(client, ["same query"]),
+        )
+
+    assert request_count == 1
+    assert first == second
+
+
+@pytest.mark.asyncio
+async def test_search_searxng_cache_key_includes_searxng_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    request_count = 0
+    payload = _searxng_results(
+        _searxng_item("https://example.com/page", "Page", "snippet"),
+    )
+
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal request_count
+        request_count += 1
+        return httpx.Response(200, json=payload)
+
+    monkeypatch.setattr(search_rag, "SEARXNG_BASE_URL", "http://searxng-a:8080")
+    async with _client(_handler) as client:
+        await search_rag.search_searxng(client, ["shared query"])
+
+    monkeypatch.setattr(search_rag, "SEARXNG_BASE_URL", "http://searxng-b:8080")
+    async with _client(_handler) as client:
+        await search_rag.search_searxng(client, ["shared query"])
+
+    assert request_count == 2
+
+
+@pytest.mark.asyncio
+async def test_search_searxng_prunes_expired_cache_entries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(search_rag, "_CACHE_TTL", 0.01)
+    payload = _searxng_results(
+        _searxng_item("https://example.com/page", "Page", "snippet"),
+    )
+    request_count = 0
+
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal request_count
+        request_count += 1
+        return httpx.Response(200, json=payload)
+
+    async with _client(_handler) as client:
+        await search_rag.search_searxng(client, ["expire me"])
+        await asyncio.sleep(0.02)
+        await search_rag.search_searxng(client, ["expire me"])
+
+    assert request_count == 2
+    assert len(search_rag._QUERY_CACHE) == 1
+    assert len(search_rag._QUERY_LOCKS) == 1
+
+
+@pytest.mark.asyncio
+async def test_search_searxng_evicts_oldest_when_over_max(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(search_rag, "_CACHE_MAX_ENTRIES", 2)
+    payload = _searxng_results(
+        _searxng_item("https://example.com/page", "Page", "snippet"),
+    )
+
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=payload)
+
+    async with _client(_handler) as client:
+        await search_rag.search_searxng(client, ["one"])
+        await search_rag.search_searxng(client, ["two"])
+        await search_rag.search_searxng(client, ["three"])
+
+    assert len(search_rag._QUERY_CACHE) == 2
+    assert not any(key.endswith(":one:month") for key in search_rag._QUERY_CACHE)
+    assert any(key.endswith(":two:month") for key in search_rag._QUERY_CACHE)
+    assert any(key.endswith(":three:month") for key in search_rag._QUERY_CACHE)
+
+
+@pytest.mark.asyncio
+async def test_search_searxng_does_not_leak_locks_on_failed_requests() -> None:
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, json={"results": []})
+
+    async with _client(_handler) as client:
+        for i in range(300):
+            await search_rag.search_searxng(client, [f"fail-{i}"])
+
+    assert len(search_rag._QUERY_CACHE) == 0
+    assert len(search_rag._QUERY_LOCKS) == 0
+
+
+@pytest.mark.asyncio
+async def test_search_searxng_handles_429() -> None:
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, json={"results": []})
+
+    async with _client(_handler) as client:
+        candidates = await search_rag.search_searxng(client, ["rate limited"])
+
+    assert candidates == []
 
 
 @pytest.mark.asyncio

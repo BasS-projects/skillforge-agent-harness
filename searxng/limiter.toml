@@ -1,0 +1,15 @@
+# Bot-detection passlist for the local compose network only.
+# Verify the subnet after network changes:
+#   docker network inspect custom_chatbot_default --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}'
+[botdetection]
+trusted_proxies = [
+  "127.0.0.0/8",
+  "::1",
+]
+
+[botdetection.ip_lists]
+pass_ip = [
+  "127.0.0.0/8",
+  "::1",
+  "192.168.97.0/24",
+]
