@@ -5,8 +5,8 @@
 > [hermes-primary-agent.md](./hermes-primary-agent.md). The pipeline custom
 > `/api/v1/tools/web_search` endpoint described below was removed.
 
-**Date:** 2026-06-24  
-**Issue:** Hermes agent reports "no web_search tool" when asked to perform web searches  
+**Date:** 2026-06-24
+**Issue:** Hermes agent reports "no web_search tool" when asked to perform web searches
 **Status:** Root cause identified, fix proposed (Option B)
 
 ---
