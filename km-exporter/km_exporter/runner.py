@@ -8,6 +8,7 @@ from pathlib import Path
 from .config import Settings
 from .extractor import extract_candidates
 from .openwebui import OpenWebUIClient
+from .suggester import detect_skill_candidates, write_skill_candidates
 from .writer import load_state, save_state, write_notes
 
 
@@ -22,6 +23,24 @@ def run_once(settings: Settings) -> dict:
     written = write_notes(settings.vault_path, settings.notes_dir, candidates, state, settings.manifest_path)
     save_state(settings.state_path, state)
 
+    suggested: list[dict[str, str]] = []
+    if settings.skill_suggest_enabled:
+        try:
+            skill_candidates = detect_skill_candidates(
+                candidates, written, settings.vault_path, state,
+                settings.skill_min_notes, settings.skill_min_score,
+            )
+            if skill_candidates:
+                suggested_paths = write_skill_candidates(
+                    settings.vault_path, settings.skill_pending_dir,
+                    skill_candidates, state, settings.manifest_path,
+                )
+                save_state(settings.state_path, state)  # persist updated suggested_chat_ids
+                suggested = [{"path": str(p)} for p in suggested_paths]
+        except Exception as exc:
+            import logging as _log
+            _log.getLogger(__name__).warning("skill_suggester: failed (%s); continuing", exc)
+
     uploaded: list[dict[str, str]] = []
     if settings.openwebui_knowledge_id:
         for path in written:
@@ -33,6 +52,8 @@ def run_once(settings: Settings) -> dict:
         "written_count": len(written),
         "uploaded_count": len(uploaded),
         "uploaded": uploaded,
+        "suggested_count": len(suggested),
+        "suggested": suggested,
     }
 
 
