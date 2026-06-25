@@ -100,6 +100,10 @@ async def query_vault(
         log.warning("query_vault failed for knowledge_id=%r: %s", knowledge_id, exc)
         return []
 
+    if not isinstance(payload, dict):
+        log.warning("vault_rag: unexpected payload type %r; skipping", type(payload))
+        return []
+
     results_raw = payload.get("results", [])
     if not isinstance(results_raw, list):
         log.warning("query_vault: unexpected response shape: %r", type(results_raw))
