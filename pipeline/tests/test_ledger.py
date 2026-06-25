@@ -55,10 +55,13 @@ def test_checked_at_is_utc_iso8601():
     assert re.search(r"checked_at: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", result)
 
 
-def test_empty_urls_not_called_directly():
-    """Guard: ensure callers only invoke with non-empty lists (tested via call-site guard)."""
-    # Calling with empty list produces an empty ledger block (no entries), not an error.
-    # The actual call site guards with `if used_urls:` so this never fires in production.
+def test_answer_unchanged_when_sources_empty():
+    """Verify the guard: when sources_text is empty, answer remains unchanged (no ledger appended).
+
+    The call-site guard in app.py is: if sources_text and answer: ... if used_urls: ...
+    When sources_text is empty/falsy, attach_source_ledger is never called and the answer is unchanged.
+    This test verifies that behavior by ensuring the function returns the answer unchanged
+    when called with an empty URL list (the guard ensures this never happens in production).
+    """
     result = app.attach_source_ledger(ANSWER, [])
-    assert "<!-- skillforge-ledger" in result
-    assert result.endswith("-->")
+    assert result == ANSWER

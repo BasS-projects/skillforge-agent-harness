@@ -385,7 +385,12 @@ def attach_verdict_tag(payload: dict[str, Any], tag: str) -> dict[str, Any]:
 
 
 def attach_source_ledger(answer: str, urls: list[str]) -> str:
-    """Append a machine-readable source ledger HTML comment to a grounded answer."""
+    """Append a machine-readable source ledger HTML comment to a grounded answer.
+
+    If urls is empty, return the answer unchanged (guard ensures this is not called in production).
+    """
+    if not urls:
+        return answer
     import datetime
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     entries = []
