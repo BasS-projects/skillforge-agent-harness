@@ -8,6 +8,7 @@ from km_exporter.writer import (
     _calc_expires_at,
     _calc_status,
     _confidence_for_source_type,
+    compute_freshness,
     render_note,
     write_notes,
 )
@@ -125,3 +126,56 @@ def test_write_notes_routes_decision_to_decisions_subfolder(tmp_path: Path) -> N
     written = write_notes(tmp_path, "notes", [candidate], state, manifest_path)
     assert len(written) == 1
     assert written[0].parent.name == "decisions"
+
+
+# --- compute_freshness tests ---
+
+def test_compute_freshness_with_valid_checked_at() -> None:
+    candidate = _make_candidate(
+        checked_at="2026-06-25T10:00:00Z",
+        ttl_days=30,
+        source_type="official_docs",
+    )
+    result = compute_freshness(candidate)
+    assert result is not None
+    assert "expires_at" in result
+    assert "status" in result
+    assert "confidence" in result
+    assert result["confidence"] == "high"
+
+
+def test_compute_freshness_without_checked_at_returns_none() -> None:
+    candidate = _make_candidate()  # checked_at=None by default
+    result = compute_freshness(candidate)
+    assert result is None
+
+
+# --- render_note wikilink tests ---
+
+def test_render_note_with_entities_adds_related_block() -> None:
+    candidate = _make_candidate(
+        title="GitHub Copilot integration",
+        body="Using LiteLLM for routing",
+    )
+    content = render_note(candidate)
+    assert "## Related" in content
+    assert "- [[" in content
+
+
+def test_render_note_with_no_entities_has_no_related_block() -> None:
+    candidate = _make_candidate(
+        title="no special tokens",
+        body="plain lowercase text here",
+    )
+    content = render_note(candidate)
+    assert "## Related" not in content
+
+
+def test_render_note_graph_none_default_no_error() -> None:
+    candidate = _make_candidate(
+        title="GitHub Copilot integration",
+        body="Using LiteLLM for routing",
+    )
+    content = render_note(candidate)  # default graph=None
+    assert isinstance(content, str)
+    assert "## Source" in content
