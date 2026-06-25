@@ -31,6 +31,7 @@ def mock_settings(tmp_path: Path) -> Settings:
         graph_enabled=True,
         graph_db_path=tmp_path / "graph.db",
         max_entities_per_note=8,
+        note_privacy="public",
     )
 
 
@@ -72,6 +73,7 @@ def test_run_once_with_skill_suggest_disabled(tmp_path: Path) -> None:
         graph_enabled=True,
         graph_db_path=tmp_path / "graph.db",
         max_entities_per_note=8,
+        note_privacy="public",
     )
     settings.vault_path.mkdir(parents=True, exist_ok=True)
     (settings.vault_path / settings.notes_dir).mkdir(parents=True, exist_ok=True)
@@ -212,6 +214,7 @@ def test_run_once_graph_disabled_not_opened(tmp_path: Path) -> None:
         graph_enabled=False,
         graph_db_path=tmp_path / "graph.db",
         max_entities_per_note=8,
+        note_privacy="public",
     )
     settings.vault_path.mkdir(parents=True, exist_ok=True)
     (settings.vault_path / settings.notes_dir).mkdir(parents=True, exist_ok=True)

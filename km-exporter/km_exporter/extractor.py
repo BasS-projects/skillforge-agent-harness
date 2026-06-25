@@ -34,6 +34,7 @@ class NoteCandidate:
     source_type: str | None = None  # from ledger
     checked_at: str | None = None   # ISO UTC string from ledger
     ttl_days: int | None = None     # from ledger
+    private: bool = False           # per-note privacy control
 
 
 def redact_secrets(text: str) -> tuple[str, int, bool]:
@@ -220,6 +221,8 @@ def _candidate_from_text(text: str, chat_id: str, title: str, created_at: int | 
         tags.append("preference")
     if "http" in clean.lower():
         tags.append("source-link")
+    if "#private" in clean:
+        tags.append("private")
 
     note_type = "note"
     if "source-link" in tags and ledger_entries:
@@ -232,6 +235,7 @@ def _candidate_from_text(text: str, chat_id: str, title: str, created_at: int | 
         note_type = "claim"
 
     le = ledger_entries[0] if ledger_entries else {}
+    private = "private" in tags
 
     return NoteCandidate(
         note_id=digest,
@@ -245,6 +249,7 @@ def _candidate_from_text(text: str, chat_id: str, title: str, created_at: int | 
         source_type=str(le["source_type"]) if "source_type" in le else None,
         checked_at=str(le["checked_at"]) if "checked_at" in le else None,
         ttl_days=int(le["ttl_days"]) if "ttl_days" in le else None,
+        private=private,
     )
 
 

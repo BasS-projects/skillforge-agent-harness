@@ -38,6 +38,23 @@ def test_render_note_uses_note_type_in_frontmatter() -> None:
     assert "type: ai-chat-km" not in content
 
 
+def test_render_note_with_private_true_adds_private_field() -> None:
+    candidate = _make_candidate(private=True)
+    content = render_note(candidate)
+    assert "private: true" in content
+    lines = content.split("\n")
+    # Find the line with "type:" and verify "private: true" follows after it
+    type_idx = next(i for i, line in enumerate(lines) if "type:" in line)
+    private_idx = next(i for i, line in enumerate(lines) if "private: true" in line)
+    assert private_idx > type_idx
+
+
+def test_render_note_with_private_false_omits_private_field() -> None:
+    candidate = _make_candidate(private=False)
+    content = render_note(candidate)
+    assert "private:" not in content
+
+
 def test_render_note_with_checked_at_adds_freshness_block() -> None:
     candidate = _make_candidate(
         checked_at="2026-06-25T10:00:00Z",

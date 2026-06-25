@@ -31,9 +31,12 @@ class Settings:
     graph_enabled: bool
     graph_db_path: Path
     max_entities_per_note: int
+    note_privacy: str
 
     @classmethod
     def from_env(cls) -> "Settings":
+        note_privacy_raw = os.getenv("KM_NOTE_PRIVACY", "public").lower()
+        note_privacy = note_privacy_raw if note_privacy_raw in {"public", "private"} else "public"
         return cls(
             openwebui_base_url=os.getenv("OPENWEBUI_BASE_URL", "http://openwebui:8080").rstrip("/"),
             openwebui_api_key=os.getenv("OPENWEBUI_API_KEY", ""),
@@ -52,4 +55,5 @@ class Settings:
             graph_enabled=_bool_env("KM_GRAPH_ENABLED", default=True),
             graph_db_path=Path(os.getenv("KM_GRAPH_DB_PATH", "/state/skillforge-graph.db")),
             max_entities_per_note=int(os.getenv("KM_MAX_ENTITIES_PER_NOTE", "8")),
+            note_privacy=note_privacy,
         )
