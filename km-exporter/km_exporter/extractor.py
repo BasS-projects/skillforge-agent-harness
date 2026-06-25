@@ -221,7 +221,7 @@ def _candidate_from_text(text: str, chat_id: str, title: str, created_at: int | 
         tags.append("preference")
     if "http" in clean.lower():
         tags.append("source-link")
-    if "#private" in clean:
+    if "#private" in clean.lower():
         tags.append("private")
 
     note_type = "note"
