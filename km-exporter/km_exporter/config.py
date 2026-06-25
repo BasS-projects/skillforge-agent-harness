@@ -24,6 +24,10 @@ class Settings:
     interval_seconds: int
     run_once: bool
     max_notes_per_run: int
+    skill_suggest_enabled: bool
+    skill_pending_dir: str
+    skill_min_notes: int
+    skill_min_score: int
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -38,4 +42,8 @@ class Settings:
             interval_seconds=int(os.getenv("KM_EXPORT_INTERVAL_SECONDS", "900")),
             run_once=_bool_env("KM_EXPORT_ONCE"),
             max_notes_per_run=int(os.getenv("KM_MAX_NOTES_PER_RUN", "50")),
+            skill_suggest_enabled=_bool_env("KM_SKILL_SUGGEST_ENABLED", default=True),
+            skill_pending_dir=os.getenv("KM_SKILL_PENDING_DIR", "skills-pending-review"),
+            skill_min_notes=int(os.getenv("KM_SKILL_MIN_NOTES", "3")),
+            skill_min_score=int(os.getenv("KM_SKILL_MIN_SCORE", "3")),
         )
