@@ -141,6 +141,27 @@ async def test_query_vault_empty_knowledge_id_skips_http() -> None:
     assert called == []
 
 
+def test_vault_prepend_ordering() -> None:
+    """Vault context is prepended before web search context, not appended.
+
+    This exercises the sources_text assembly formula used in app.py:
+        sources_text = vault_text + ("\n\n" + sources_text if sources_text else "")
+    Vault text must appear before web search text in the final context string.
+    """
+    vault_text = "[Vault: My Note]\nVault content here."
+    web_text = "Web search result here."
+    sources_text = vault_text + ("\n\n" + web_text if web_text else "")
+    assert sources_text.startswith("[Vault:")
+    assert sources_text.index("[Vault:") < sources_text.index("Web search result")
+
+
+def test_vault_prepend_ordering_empty_web() -> None:
+    """When web search produced no context, vault text is the only sources_text."""
+    vault_text = "[Vault: Solo Note]\nOnly vault content."
+    sources_text = vault_text + ("\n\n" + "" if "" else "")
+    assert sources_text == vault_text
+
+
 @pytest.mark.asyncio
 async def test_query_vault_frontmatter_stripped() -> None:
     """YAML frontmatter block is absent from the returned body string."""

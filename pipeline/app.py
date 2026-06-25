@@ -21,6 +21,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 import link_reader
 import search_rag
+import vault_rag
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("pipeline")
@@ -710,6 +711,17 @@ async def chat_completions(request: Request) -> JSONResponse:
                     )
             except Exception as exc:
                 log.warning("search_rag: failed (%s); falling back to direct sources", exc)
+
+        # Vault RAG — query second brain alongside web search (skipped when delegating to Feynman)
+        if vault_rag.VAULT_RAG_ENABLED and not will_delegate_feynman:
+            try:
+                vault_results = await vault_rag.query_vault(client, user_msg_stripped)
+                if vault_results:
+                    vault_text = "\n\n".join(vault_results)
+                    sources_text = vault_text + ("\n\n" + sources_text if sources_text else "")
+                    log.info("vault_rag: %d results", len(vault_results))
+            except Exception as exc:
+                log.warning("vault_rag: failed (%s); continuing without vault sources", exc)
 
         # Fallback: if search_rag didn't produce context, use direct URL sources
         if not sources_text and direct_url_results:
