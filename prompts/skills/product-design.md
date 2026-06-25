@@ -12,4 +12,4 @@ Rules:
 - Tradeoffs are mandatory. If you cannot name what is being given up, the design is not yet specific enough.
 - One clarifying question only if the answer would change the capability. Otherwise infer and state the assumption.
 
-Source: /Users/you/.claude/skills/product-capability/SKILL.md
+Source: locally adapted from the `product-capability` skill.

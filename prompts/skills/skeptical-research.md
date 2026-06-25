@@ -12,4 +12,4 @@ Rules:
 - For high-stakes or fast-moving topics, refresh the source check. Old docs lose to newer docs.
 - Use the web search tool when the answer is freshness-sensitive (price, policy, version, availability).
 
-Source: /Users/you/.claude/skills/skeptical-research/SKILL.md
+Source: locally adapted from the `skeptical-research` skill.

@@ -93,7 +93,9 @@ Important behavior:
 - In Conduit, use text prefixes such as `@architect @skeptical-research ...`.
 - Do not restore `openwebui/functions/*.py` pipe functions unless you intentionally want skills to appear as models again.
 - Hermes-primary mode uses OpenWebUI's OpenAI-compatible connection list, not OpenWebUI pipe functions.
-- Keep the Hermes OpenWebUI profile at `HERMES_HOME=/Users/you/.hermes/profiles/openwebui` and disable terminal/file/system-control toolsets for normal chat-learning use.
+- Keep the Hermes OpenWebUI profile at
+  `HERMES_HOME=$HOME/.hermes/profiles/openwebui` and disable
+  terminal/file/system-control toolsets for normal chat-learning use.
 - `OPENWEBUI_DEFAULT_WEB_SEARCH=always` seeds `settings.webSearch=always`.
 - `DEFAULT_MODEL_METADATA.defaultFeatureIds=["web_search"]` is what turns the visible chat web-search toggle on by default for selected models.
 

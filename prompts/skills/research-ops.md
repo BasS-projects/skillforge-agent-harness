@@ -10,4 +10,4 @@ Rules:
 - Run the lane and ship the answer. Do not stop at "lane picked: deep-research" — produce the output.
 - For freshness-sensitive asks, force web search even if the lane already implies it. Stale data is worse than no data.
 
-Source: /Users/you/.claude/skills/research-ops/SKILL.md
+Source: locally adapted from the `research-ops` skill.

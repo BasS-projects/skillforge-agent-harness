@@ -12,4 +12,4 @@ Rules:
 - Cut filler. Tighten every sentence. The source may be long; the output is short.
 - For each output, name the source, the platform, the target length, and the call to action (if any).
 
-Source: /Users/you/.claude/skills/content-engine/SKILL.md
+Source: locally adapted from the `content-engine` skill.

@@ -1,9 +1,14 @@
 const express = require('express');
 const { spawn, spawnSync } = require('child_process');
 const bodyParser = require('body-parser');
+const crypto = require('crypto');
 
 const app = express();
-app.use(bodyParser.json());
+const MAX_REQUEST_BYTES = process.env.FEYNMAN_MAX_REQUEST_BYTES || '64kb';
+const MAX_TOPIC_CHARS = Number.parseInt(process.env.FEYNMAN_MAX_TOPIC_CHARS || '20000', 10);
+const INTERNAL_API_KEY = process.env.LITELLM_MASTER_KEY || '';
+
+app.use(bodyParser.json({ limit: MAX_REQUEST_BYTES }));
 
 const env = {
     ...process.env,
@@ -37,13 +42,29 @@ app.get('/health', (_req, res) => {
     res.json({ status: 'ok' });
 });
 
+function authorizedBearer(header) {
+    if (!INTERNAL_API_KEY || typeof header !== 'string') {
+        return false;
+    }
+    const expected = Buffer.from(`Bearer ${INTERNAL_API_KEY}`);
+    const received = Buffer.from(header.trim());
+    return received.length === expected.length && crypto.timingSafeEqual(received, expected);
+}
+
 app.post('/deepresearch', (req, res) => {
-    const topic = req.body.topic;
-    if (!topic) {
-        return res.status(400).json({ error: 'Missing topic' });
+    if (!authorizedBearer(req.get('authorization'))) {
+        return res.status(401).json({ error: 'invalid api key' });
     }
 
-    console.log(`Starting deep research for topic: ${topic}`);
+    const topic = req.body.topic;
+    if (typeof topic !== 'string' || !topic.trim()) {
+        return res.status(400).json({ error: 'missing topic' });
+    }
+    if (topic.length > MAX_TOPIC_CHARS) {
+        return res.status(413).json({ error: 'topic too large' });
+    }
+
+    console.log(`Starting deep research (topic_chars=${topic.length})`);
 
     const prompt = `/deepresearch ${topic}${UNATTENDED_SUFFIX}`;
 
@@ -70,6 +91,13 @@ app.post('/deepresearch', (req, res) => {
         console.log(`Feynman process exited with code ${code}`);
         res.json({ result: output, code });
     });
+});
+
+app.use((error, _req, res, next) => {
+    if (error && error.type === 'entity.too.large') {
+        return res.status(413).json({ error: 'request too large' });
+    }
+    return next(error);
 });
 
 app.listen(8000, '0.0.0.0', () => {

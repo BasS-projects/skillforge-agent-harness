@@ -16,7 +16,7 @@ km-exporter -> OpenWebUI export API -> Obsidian vault
 Hermes intentionally runs outside Docker with a dedicated profile home:
 
 ```bash
-export HERMES_HOME=/Users/you/.hermes/profiles/openwebui
+export HERMES_HOME="$HOME/.hermes/profiles/openwebui"
 ```
 
 Keep this profile separate from any Hermes CLI, Discord, or machine-control experiments.
