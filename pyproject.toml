@@ -2,7 +2,10 @@
 name = "custom-chatbot-stack"
 version = "0.1.0"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = ["requests==2.34.2"]
+
+[project.optional-dependencies]
+test = ["pytest>=9.0"]
 
 [tool.pytest.ini_options]
 pythonpath = ["km-exporter"]
