@@ -234,7 +234,7 @@ req = urllib.request.Request('http://localhost:8000/v1/chat/completions',
     'model':'assistant',
     'messages':[{'role':'user','content':'Say ok in one word.'}]
   }).encode(),
-  headers={'Authorization':'Bearer sk-change-me-local-litellm','Content-Type':'application/json'})
+  headers={'Authorization':'Bearer '+os.environ['LITELLM_MASTER_KEY'],'Content-Type':'application/json'})
 resp = json.loads(urllib.request.urlopen(req,timeout=60).read())
 print('tags:', resp['choices'][0]['message']['metadata']['tags'])
 PY
@@ -254,7 +254,7 @@ req = urllib.request.Request('http://localhost:8000/v1/chat/completions',
       {'role':'user','content':'/compact'},
     ]
   }).encode(),
-  headers={'Authorization':'Bearer sk-change-me-local-litellm','Content-Type':'application/json'})
+  headers={'Authorization':'Bearer '+os.environ['LITELLM_MASTER_KEY'],'Content-Type':'application/json'})
 resp = json.loads(urllib.request.urlopen(req,timeout=60).read())
 print('tags:', resp['choices'][0]['message']['metadata']['tags'])
 print('summary:', resp['choices'][0]['message']['content'][:200])

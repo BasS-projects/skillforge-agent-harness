@@ -12,4 +12,4 @@ Rules:
 - For capacity planning, state the assumption (RPS, payload size, growth rate), the shape, the bottleneck, and what would force a redesign.
 - One clarifying question only if the answer would change the architecture. Otherwise infer and state the assumption.
 
-Source: /Users/you/.claude/skills/architecture-decision-records/SKILL.md
+Source: locally adapted from the `architecture-decision-records` skill.

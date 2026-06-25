@@ -1,0 +1,9 @@
+{
+  "name": "skillforge-feynman-sidecar",
+  "private": true,
+  "version": "1.0.0",
+  "dependencies": {
+    "body-parser": "2.2.2",
+    "express": "5.2.1"
+  }
+}

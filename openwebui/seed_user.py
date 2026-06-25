@@ -36,13 +36,9 @@ WAIT_SECONDS = 60
 ADMIN_EMAIL = os.environ.get("OPENWEBUI_ADMIN_EMAIL", "admin@local")
 ADMIN_NAME = os.environ.get("OPENWEBUI_ADMIN_NAME", "Admin")
 ADMIN_PASSWORD = os.environ.get("OPENWEBUI_ADMIN_PASSWORD", "")
-# Default the API key to the LiteLLM master key; override OPENWEBUI_AUTH_KEY
-# in .env to use a different API key. Strict Token-login clients need a JWT
-# from print_jwt.py, not this API key.
-API_KEY = os.environ.get(
-    "OPENWEBUI_AUTH_KEY",
-    os.environ.get("LITELLM_MASTER_KEY", ""),
-)
+# Keep this API key distinct from the LiteLLM gateway key. Strict Token-login
+# clients need a JWT from print_jwt.py, not this API key.
+API_KEY = os.environ.get("OPENWEBUI_AUTH_KEY", "")
 DEFAULT_WEB_SEARCH = os.environ.get("OPENWEBUI_DEFAULT_WEB_SEARCH", "always")
 
 

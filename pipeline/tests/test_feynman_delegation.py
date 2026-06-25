@@ -38,6 +38,7 @@ def _feynman_transport(result: str = "research output", status_code: int = 200) 
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "POST"
         assert request.url.path == "/deepresearch"
+        assert request.headers["authorization"] == f"Bearer {app.PIPELINE_KEY}"
         body = json.loads(request.content.decode())
         assert "topic" in body
         if status_code >= 400:

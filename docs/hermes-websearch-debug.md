@@ -140,7 +140,7 @@ Then enable:
 
 ### Layer 4: SearXNG Configuration Exists But Is Inaccessible
 
-**File:** `/Users/you/.feynman/web-search.json`
+**File:** `$HOME/.feynman/web-search.json`
 
 ```json
 {
@@ -298,7 +298,7 @@ curl -X POST http://127.0.0.1:8000/api/v1/tools/web_search \
 - `docker-compose.yml` — Service config, env vars
 - `docs/hermes-primary-agent.md` — Hermes setup docs
 - `feynman-src/extensions/research-tools/searxng.ts` — Reference implementation
-- `/Users/you/.feynman/web-search.json` — SearXNG config
+- `$HOME/.feynman/web-search.json` — SearXNG config
 
 ---
 

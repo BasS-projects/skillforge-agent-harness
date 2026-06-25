@@ -4,8 +4,8 @@ services:
       # Route Hermes through the pipeline so URL/GitHub source injection,
       # skills, compaction, and verifier still run for the default agent.
       OPENAI_API_BASE_URL: http://pipeline:8000/v1
-      OPENAI_API_KEY: ${LITELLM_MASTER_KEY:-sk-change-me-local-litellm}
+      OPENAI_API_KEY: ${LITELLM_MASTER_KEY:?set LITELLM_MASTER_KEY in .env}
       OPENAI_API_BASE_URLS: http://pipeline:8000/v1
-      OPENAI_API_KEYS: ${LITELLM_MASTER_KEY:-sk-change-me-local-litellm}
+      OPENAI_API_KEYS: ${LITELLM_MASTER_KEY:?set LITELLM_MASTER_KEY in .env}
       DEFAULT_MODELS: ${HERMES_DEFAULT_MODEL:-hermes-agent}
       DEFAULT_PINNED_MODELS: ${HERMES_DEFAULT_MODEL:-hermes-agent},assistant
