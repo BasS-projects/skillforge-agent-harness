@@ -28,6 +28,11 @@ class NoteCandidate:
     source_chat_id: str
     source_title: str
     source_created_at: int | None
+    # New fields
+    note_type: str = "note"         # claim|source|decision|comparison|note
+    source_type: str | None = None  # from ledger
+    checked_at: str | None = None   # ISO UTC string from ledger
+    ttl_days: int | None = None     # from ledger
 
 
 def redact_secrets(text: str) -> tuple[str, int, bool]:
@@ -44,6 +49,31 @@ def redact_secrets(text: str) -> tuple[str, int, bool]:
     if count >= 3:
         too_sensitive = True
     return redacted, count, too_sensitive
+
+
+_LEDGER_RE = re.compile(r'<!-- skillforge-ledger\n(.*?)\n-->', re.DOTALL)
+
+
+def parse_ledger(text: str) -> list[dict[str, str | int]]:
+    """Extract source entries from a skillforge-ledger HTML comment block."""
+    m = _LEDGER_RE.search(text)
+    if not m:
+        return []
+    entries = []
+    for chunk in m.group(1).split("\n---\n"):
+        entry: dict[str, str | int] = {}
+        for line in chunk.strip().splitlines():
+            if ": " in line:
+                k, v = line.split(": ", 1)
+                entry[k.strip()] = int(v) if k.strip() == "ttl_days" else v.strip()
+        if "url" in entry:
+            entries.append(entry)
+    return entries
+
+
+def strip_ledger(text: str) -> str:
+    """Remove the skillforge-ledger HTML comment block from text."""
+    return _LEDGER_RE.sub("", text).rstrip()
 
 
 def extract_candidates(export_data: Any, max_notes: int = 50) -> list[NoteCandidate]:
@@ -149,7 +179,9 @@ def _message_content(message: Any) -> str:
 
 
 def _candidate_from_text(text: str, chat_id: str, title: str, created_at: int | None) -> NoteCandidate | None:
-    clean, secret_count, too_sensitive = redact_secrets(text.strip())
+    ledger_entries = parse_ledger(text)
+    text_clean = strip_ledger(text)
+    clean, secret_count, too_sensitive = redact_secrets(text_clean.strip())
     if too_sensitive or len(clean) < 40:
         return None
     if not any(pattern.search(clean) for pattern in SIGNAL_PATTERNS):
@@ -168,6 +200,18 @@ def _candidate_from_text(text: str, chat_id: str, title: str, created_at: int | 
     if "http" in clean.lower():
         tags.append("source-link")
 
+    note_type = "note"
+    if "source-link" in tags and ledger_entries:
+        note_type = "source"
+    elif "decision" in tags:
+        note_type = "decision"
+    elif "preference" in tags:
+        note_type = "comparison"
+    elif ledger_entries:
+        note_type = "claim"
+
+    le = ledger_entries[0] if ledger_entries else {}
+
     return NoteCandidate(
         note_id=digest,
         title=note_title,
@@ -176,6 +220,10 @@ def _candidate_from_text(text: str, chat_id: str, title: str, created_at: int | 
         source_chat_id=chat_id,
         source_title=title,
         source_created_at=created_at,
+        note_type=note_type,
+        source_type=str(le["source_type"]) if "source_type" in le else None,
+        checked_at=str(le["checked_at"]) if "checked_at" in le else None,
+        ttl_days=int(le["ttl_days"]) if "ttl_days" in le else None,
     )
 
 
