@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sys
 import time
 from pathlib import Path
@@ -11,6 +12,8 @@ from .openwebui import OpenWebUIClient
 from .suggester import detect_skill_candidates, write_skill_candidates
 from .writer import load_state, save_state, write_notes
 
+log = logging.getLogger(__name__)
+
 
 def run_once(settings: Settings) -> dict:
     if not settings.openwebui_api_key:
@@ -20,7 +23,24 @@ def run_once(settings: Settings) -> dict:
     export_data = client.export_chats()
     candidates = extract_candidates(export_data, settings.max_notes_per_run)
     state = load_state(settings.state_path)
-    written = write_notes(settings.vault_path, settings.notes_dir, candidates, state, settings.manifest_path)
+
+    from .graph import GraphStore
+    graph: GraphStore | None = None
+    if settings.graph_enabled:
+        try:
+            graph = GraphStore(settings.graph_db_path)
+        except Exception as exc:
+            log.warning("graph: failed to open (%s); skipping graph", exc)
+
+    written = write_notes(
+        settings.vault_path, settings.notes_dir, candidates, state,
+        settings.manifest_path, graph=graph,
+    )
+    if graph:
+        try:
+            graph.close()
+        except Exception:
+            pass
     save_state(settings.state_path, state)
 
     suggested: list[dict[str, str]] = []
