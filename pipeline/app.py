@@ -384,6 +384,24 @@ def attach_verdict_tag(payload: dict[str, Any], tag: str) -> dict[str, Any]:
     return out
 
 
+def attach_source_ledger(answer: str, urls: list[str]) -> str:
+    """Append a machine-readable source ledger HTML comment to a grounded answer.
+
+    If urls is empty, return the answer unchanged (guard ensures this is not called in production).
+    """
+    if not urls:
+        return answer
+    import datetime
+    now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    entries = []
+    for url in urls:
+        source_type = search_rag.infer_source_type(url)
+        ttl = search_rag.SOURCE_TTL_DAYS[source_type]
+        entries.append(f"url: {url}\nsource_type: {source_type}\nchecked_at: {now}\nttl_days: {ttl}")
+    block = "<!-- skillforge-ledger\n" + "\n---\n".join(entries) + "\n-->"
+    return answer + "\n\n" + block
+
+
 # --- Context sizing + compaction --------------------------------------------
 
 def _msg_text(msg: dict[str, Any]) -> str:
@@ -721,6 +739,16 @@ async def chat_completions(request: Request) -> JSONResponse:
         verdict = {"pass": True, "problems": [], "required_fix": ""}
         if verifier_enabled:
             verdict = await run_verifier(user_msg_stripped, answer, client)
+
+    # Append source ledger to grounded turns
+    if sources_text and answer:
+        used_urls: list[str] = []
+        if retrieval_bundle is not None and retrieval_bundle.selected_urls:
+            used_urls = retrieval_bundle.selected_urls
+        elif direct_url_results:
+            used_urls = [r.url for r in direct_url_results if r.ok]
+        if used_urls:
+            answer = attach_source_ledger(answer, used_urls)
 
     # Tag: verdict · token count · auto-compact note
     verdict_tag = render_verdict_tag(verifier_enabled, verdict)

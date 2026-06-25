@@ -84,3 +84,7 @@ Conflict resolution:
 
 Context commands:
 - /compact: summarize the chat so far. Use when context is getting long.
+
+## Ledger Block
+
+Your responses may contain an HTML comment block starting with `<!-- skillforge-ledger`. This block is added automatically by the system and is invisible to users. Do not reference, echo, or reproduce it in your response text.

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -28,6 +29,11 @@ class NoteCandidate:
     source_chat_id: str
     source_title: str
     source_created_at: int | None
+    # New fields
+    note_type: str = "note"         # claim|source|decision|comparison|note
+    source_type: str | None = None  # from ledger
+    checked_at: str | None = None   # ISO UTC string from ledger
+    ttl_days: int | None = None     # from ledger
 
 
 def redact_secrets(text: str) -> tuple[str, int, bool]:
@@ -46,16 +52,58 @@ def redact_secrets(text: str) -> tuple[str, int, bool]:
     return redacted, count, too_sensitive
 
 
+_LEDGER_RE = re.compile(r'<!-- skillforge-ledger\n(.*?)\n-->', re.DOTALL)
+
+
+def parse_ledger(text: str) -> list[dict[str, str | int]]:
+    """Extract source entries from a skillforge-ledger HTML comment block."""
+    m = _LEDGER_RE.search(text)
+    if not m:
+        return []
+    entries = []
+    for chunk in m.group(1).split("\n---\n"):
+        entry: dict[str, str | int] = {}
+        for line in chunk.strip().splitlines():
+            if ": " in line:
+                k, v = line.split(": ", 1)
+                k = k.strip()
+                v = v.strip()
+                if k == "ttl_days":
+                    try:
+                        entry[k] = int(v)
+                    except ValueError:
+                        entry[k] = 14
+                elif k == "checked_at":
+                    # Only accept values that look like ISO datetimes
+                    if v.startswith("20") and "T" in v:
+                        entry[k] = v
+                else:
+                    entry[k] = v
+        if "url" in entry:
+            entries.append(entry)
+    return entries
+
+
+def strip_ledger(text: str) -> str:
+    """Remove the skillforge-ledger HTML comment block from text."""
+    return _LEDGER_RE.sub("", text).rstrip()
+
+
 def extract_candidates(export_data: Any, max_notes: int = 50) -> list[NoteCandidate]:
+    log = logging.getLogger(__name__)
     candidates: list[NoteCandidate] = []
     for chat in _iter_chats(export_data):
         chat_id = _chat_id(chat)
         title = _chat_title(chat)
         created_at = _created_at(chat)
-        for text in _iter_message_text(chat):
+        for role, text in _iter_message_text(chat):
             if len(candidates) >= max_notes:
                 return candidates
-            candidate = _candidate_from_text(text, chat_id, title, created_at)
+            try:
+                candidate = _candidate_from_text(text, chat_id, title, created_at, role=role)
+            except Exception as exc:
+                log.warning("Skipping malformed message in chat %s: %s", chat_id, exc)
+                continue
             if candidate:
                 candidates.append(candidate)
     return _dedupe(candidates)
@@ -105,7 +153,7 @@ def _created_at(chat: dict[str, Any]) -> int | None:
     return None
 
 
-def _iter_message_text(chat: dict[str, Any]) -> Iterable[str]:
+def _iter_message_text(chat: dict[str, Any]) -> Iterable[tuple[str, str]]:
     history = chat.get("history")
     nested = chat.get("chat")
     if isinstance(nested, dict):
@@ -117,12 +165,14 @@ def _iter_message_text(chat: dict[str, Any]) -> Iterable[str]:
             for message in messages.values():
                 text = _message_content(message)
                 if text:
-                    yield text
+                    role = message.get("role", "unknown") if isinstance(message, dict) else "unknown"
+                    yield role, text
         elif isinstance(messages, list):
             for message in messages:
                 text = _message_content(message)
                 if text:
-                    yield text
+                    role = message.get("role", "unknown") if isinstance(message, dict) else "unknown"
+                    yield role, text
 
     for key in ("messages", "chat"):
         value = chat.get(key)
@@ -130,7 +180,8 @@ def _iter_message_text(chat: dict[str, Any]) -> Iterable[str]:
             for message in value:
                 text = _message_content(message)
                 if text:
-                    yield text
+                    role = message.get("role", "unknown") if isinstance(message, dict) else "unknown"
+                    yield role, text
 
 
 def _message_content(message: Any) -> str:
@@ -148,8 +199,10 @@ def _message_content(message: Any) -> str:
     return str(content).strip()
 
 
-def _candidate_from_text(text: str, chat_id: str, title: str, created_at: int | None) -> NoteCandidate | None:
-    clean, secret_count, too_sensitive = redact_secrets(text.strip())
+def _candidate_from_text(text: str, chat_id: str, title: str, created_at: int | None, role: str = "assistant") -> NoteCandidate | None:
+    ledger_entries = parse_ledger(text) if role == "assistant" else []
+    text_clean = strip_ledger(text)
+    clean, secret_count, too_sensitive = redact_secrets(text_clean.strip())
     if too_sensitive or len(clean) < 40:
         return None
     if not any(pattern.search(clean) for pattern in SIGNAL_PATTERNS):
@@ -168,6 +221,18 @@ def _candidate_from_text(text: str, chat_id: str, title: str, created_at: int | 
     if "http" in clean.lower():
         tags.append("source-link")
 
+    note_type = "note"
+    if "source-link" in tags and ledger_entries:
+        note_type = "source"
+    elif "decision" in tags:
+        note_type = "decision"
+    elif "preference" in tags:
+        note_type = "comparison"
+    elif ledger_entries:
+        note_type = "claim"
+
+    le = ledger_entries[0] if ledger_entries else {}
+
     return NoteCandidate(
         note_id=digest,
         title=note_title,
@@ -176,6 +241,10 @@ def _candidate_from_text(text: str, chat_id: str, title: str, created_at: int | 
         source_chat_id=chat_id,
         source_title=title,
         source_created_at=created_at,
+        note_type=note_type,
+        source_type=str(le["source_type"]) if "source_type" in le else None,
+        checked_at=str(le["checked_at"]) if "checked_at" in le else None,
+        ttl_days=int(le["ttl_days"]) if "ttl_days" in le else None,
     )
 
 

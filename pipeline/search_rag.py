@@ -58,6 +58,48 @@ _SEO_AGGREGATOR_REGEX = re.compile(
     re.IGNORECASE
 )
 
+# --- Source freshness configuration -----------------------------------------
+
+SOURCE_TTL_DAYS: dict[str, int] = {
+    "official_docs": 30,
+    "community": 7,
+    "news": 3,
+    "other": 14,
+}
+
+def infer_source_type(url: str) -> str:
+    """Classify a URL into one of four source types based on heuristic patterns.
+
+    Returns one of: "official_docs", "community", "news", or "other".
+    """
+    parsed = urlparse(url)
+    netloc = parsed.netloc.lower()
+    path = parsed.path.lower()
+
+    # official_docs: starts with known prefixes, ends with known suffixes, or GitHub wiki/blob
+    if (netloc.startswith("docs.") or netloc.startswith("developer.") or
+        netloc.startswith("api.") or netloc.startswith("reference.") or
+        netloc.endswith(".readthedocs.io") or netloc.endswith(".github.io") or
+        netloc.endswith(".gitlab.io") or
+        (netloc == "github.com" and ("/wiki/" in path or "/blob/" in path))):
+        return "official_docs"
+
+    # community: known community domains
+    if any(domain in netloc for domain in [
+        "stackoverflow.com", "reddit.com", "dev.to", "forum.",
+        "discuss.", "community.", "discourse."
+    ]):
+        return "community"
+
+    # news: known news domains
+    if any(domain in netloc for domain in [
+        "techcrunch.com", "theverge.com", "arstechnica.com", "wired.com",
+        "zdnet.com", "infoq.com", "theregister.com"
+    ]):
+        return "news"
+
+    return "other"
+
 # --- Data Types -------------------------------------------------------------
 
 @dataclass

@@ -3,7 +3,13 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from km_exporter.extractor import extract_candidates, redact_secrets
+from km_exporter.extractor import (
+    _candidate_from_text,
+    extract_candidates,
+    parse_ledger,
+    redact_secrets,
+    strip_ledger,
+)
 from km_exporter.writer import load_state, save_state, write_notes
 
 
@@ -46,6 +52,73 @@ def test_writes_markdown_state_and_manifest(tmp_path: Path) -> None:
     assert content.startswith("---\n")
     assert "[REDACTED_SECRET]" in content
     assert "sk-testsecret" not in content
+
+
+_SAMPLE_LEDGER = """\
+<!-- skillforge-ledger
+url: https://example.com/docs
+source_type: official_docs
+checked_at: 2026-06-25T10:30:00Z
+ttl_days: 30
+-->"""
+
+# Body has URL → triggers source-link tag; combined with ledger → note_type="source"
+_TEXT_WITH_LEDGER = f"Check out https://example.com/docs for the config reference.\n{_SAMPLE_LEDGER}"
+# Body has no URL, has signal words → combined with ledger → note_type="claim"
+_TEXT_WITH_LEDGER_CLAIM = f"The config rule says always do this properly in production.\n{_SAMPLE_LEDGER}"
+
+
+def test_parse_ledger_returns_entries() -> None:
+    entries = parse_ledger(_TEXT_WITH_LEDGER)
+    assert len(entries) == 1
+    assert entries[0]["url"] == "https://example.com/docs"
+    assert entries[0]["source_type"] == "official_docs"
+    assert entries[0]["checked_at"] == "2026-06-25T10:30:00Z"
+    assert entries[0]["ttl_days"] == 30
+
+
+def test_parse_ledger_empty_without_ledger() -> None:
+    assert parse_ledger("Just some text without a ledger block.") == []
+
+
+def test_strip_ledger_removes_block() -> None:
+    stripped = strip_ledger(_TEXT_WITH_LEDGER)
+    assert "skillforge-ledger" not in stripped
+    assert "<!-- " not in stripped
+
+
+def test_candidate_note_type_source() -> None:
+    candidate = _candidate_from_text(_TEXT_WITH_LEDGER, "chat-1", "Test", None)
+    assert candidate is not None
+    assert candidate.note_type == "source"
+    assert candidate.source_type == "official_docs"
+    assert candidate.ttl_days == 30
+
+
+def test_candidate_note_type_claim() -> None:
+    candidate = _candidate_from_text(_TEXT_WITH_LEDGER_CLAIM, "chat-2", "Test", None)
+    assert candidate is not None
+    assert candidate.note_type == "claim"
+
+
+def test_candidate_note_type_decision() -> None:
+    text = "I decided to use Redis as the cache layer for this architecture."
+    candidate = _candidate_from_text(text, "chat-3", "Test", None)
+    assert candidate is not None
+    assert candidate.note_type == "decision"
+
+
+def test_candidate_note_type_note() -> None:
+    text = "The config rule says always use the production endpoint for requests."
+    candidate = _candidate_from_text(text, "chat-4", "Test", None)
+    assert candidate is not None
+    assert candidate.note_type == "note"
+
+
+def test_ledger_stripped_from_body() -> None:
+    candidate = _candidate_from_text(_TEXT_WITH_LEDGER, "chat-5", "Test", None)
+    assert candidate is not None
+    assert "skillforge-ledger" not in candidate.body
 
 
 def test_idempotent_writes(tmp_path: Path) -> None:

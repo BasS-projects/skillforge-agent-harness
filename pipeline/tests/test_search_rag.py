@@ -648,3 +648,84 @@ def test_heuristic_rank_truncated_to_fetch_top_n(monkeypatch: pytest.MonkeyPatch
     candidates = [_make_candidate(id=str(i), url=f"https://example.com/{i}") for i in range(12)]
     ranked = search_rag.heuristic_rank(candidates, "test query")
     assert len(ranked) == 3
+
+
+# --- Source type inference tests -----------------------------------------------
+
+
+class TestInferSourceType:
+    def test_docs_prefix_classifier(self) -> None:
+        assert search_rag.infer_source_type("https://docs.python.org/3/library/os.html") == "official_docs"
+
+    def test_developer_prefix_classifier(self) -> None:
+        assert search_rag.infer_source_type("https://developer.mozilla.org/en-US/docs/Web/API") == "official_docs"
+
+    def test_readthedocs_suffix_classifier(self) -> None:
+        assert search_rag.infer_source_type("https://requests.readthedocs.io/en/latest/") == "official_docs"
+
+    def test_github_io_suffix_classifier(self) -> None:
+        assert search_rag.infer_source_type("https://example.github.io/docs") == "official_docs"
+
+    def test_gitlab_io_suffix_classifier(self) -> None:
+        assert search_rag.infer_source_type("https://example.gitlab.io/docs") == "official_docs"
+
+    def test_github_wiki_path_classifier(self) -> None:
+        assert search_rag.infer_source_type("https://github.com/org/repo/wiki/Page") == "official_docs"
+
+    def test_github_blob_path_classifier(self) -> None:
+        assert search_rag.infer_source_type("https://github.com/org/repo/blob/main/README.md") == "official_docs"
+
+    def test_stackoverflow_classifier(self) -> None:
+        assert search_rag.infer_source_type("https://stackoverflow.com/questions/123") == "community"
+
+    def test_reddit_classifier(self) -> None:
+        assert search_rag.infer_source_type("https://reddit.com/r/python/") == "community"
+
+    def test_devto_classifier(self) -> None:
+        assert search_rag.infer_source_type("https://dev.to/user/post") == "community"
+
+    def test_forum_classifier(self) -> None:
+        assert search_rag.infer_source_type("https://forum.example.com/discussion") == "community"
+
+    def test_discuss_classifier(self) -> None:
+        assert search_rag.infer_source_type("https://discuss.example.com/topic") == "community"
+
+    def test_community_classifier(self) -> None:
+        assert search_rag.infer_source_type("https://community.example.com/post") == "community"
+
+    def test_discourse_classifier(self) -> None:
+        assert search_rag.infer_source_type("https://discourse.example.com/thread") == "community"
+
+    def test_techcrunch_classifier(self) -> None:
+        assert search_rag.infer_source_type("https://techcrunch.com/2024/01/some-article") == "news"
+
+    def test_theverge_classifier(self) -> None:
+        assert search_rag.infer_source_type("https://theverge.com/article") == "news"
+
+    def test_arstechnica_classifier(self) -> None:
+        assert search_rag.infer_source_type("https://arstechnica.com/story") == "news"
+
+    def test_wired_classifier(self) -> None:
+        assert search_rag.infer_source_type("https://wired.com/article") == "news"
+
+    def test_zdnet_classifier(self) -> None:
+        assert search_rag.infer_source_type("https://zdnet.com/article") == "news"
+
+    def test_infoq_classifier(self) -> None:
+        assert search_rag.infer_source_type("https://infoq.com/news") == "news"
+
+    def test_theregister_classifier(self) -> None:
+        assert search_rag.infer_source_type("https://theregister.com/article") == "news"
+
+    def test_random_blog_fallback(self) -> None:
+        assert search_rag.infer_source_type("https://random-blog.com/post") == "other"
+
+    def test_source_ttl_days_constant(self) -> None:
+        assert search_rag.SOURCE_TTL_DAYS["official_docs"] == 30
+        assert search_rag.SOURCE_TTL_DAYS["community"] == 7
+        assert search_rag.SOURCE_TTL_DAYS["news"] == 3
+        assert search_rag.SOURCE_TTL_DAYS["other"] == 14
+
+    def test_source_ttl_days_has_four_keys(self) -> None:
+        assert len(search_rag.SOURCE_TTL_DAYS) == 4
+        assert set(search_rag.SOURCE_TTL_DAYS.keys()) == {"official_docs", "community", "news", "other"}
