@@ -7,6 +7,7 @@ on the inbound side, calls LiteLLM directly on the outbound side.
 from __future__ import annotations
 
 import json
+import hmac
 import logging
 import os
 import re
@@ -71,6 +72,10 @@ COMPACT_THRESHOLD_TOKENS = int(os.environ.get("COMPACT_THRESHOLD_TOKENS", "6000"
 COMPACT_RECENT_TURNS = int(os.environ.get("COMPACT_RECENT_TURNS", "6"))
 COMPACT_MAX_SUMMARY_TOKENS = int(os.environ.get("COMPACT_MAX_SUMMARY_TOKENS", "600"))
 FEYNMAN_TIMEOUT_SECONDS = float(os.environ.get("FEYNMAN_TIMEOUT_SECONDS", "90"))
+MAX_REQUEST_BYTES = int(os.environ.get("PIPELINE_MAX_REQUEST_BYTES", str(1024 * 1024)))
+MAX_MESSAGES = int(os.environ.get("PIPELINE_MAX_MESSAGES", "100"))
+MAX_MESSAGE_CHARS = int(os.environ.get("PIPELINE_MAX_MESSAGE_CHARS", "100000"))
+MAX_TOTAL_MESSAGE_CHARS = int(os.environ.get("PIPELINE_MAX_TOTAL_MESSAGE_CHARS", "500000"))
 
 
 # --- Prompt loading ---------------------------------------------------------
@@ -488,6 +493,7 @@ async def call_feynman_sidecar(
         feynman_resp = await client.post(
             f"{base.rstrip('/')}/deepresearch",
             json={"topic": topic},
+            headers={"Authorization": f"Bearer {PIPELINE_KEY}"},
             timeout=timeout,
         )
         feynman_resp.raise_for_status()
@@ -502,6 +508,31 @@ async def call_feynman_sidecar(
 # --- FastAPI app ------------------------------------------------------------
 
 app = FastAPI(title="pipeline", version="1.0.0")
+
+
+def _authorized_bearer(header: str, key: str) -> bool:
+    if not key:
+        return False
+    return hmac.compare_digest(header.strip(), f"Bearer {key}")
+
+
+def _validate_messages(messages: Any) -> list[dict[str, Any]]:
+    if not isinstance(messages, list) or not messages:
+        raise HTTPException(status_code=400, detail="messages required")
+    if len(messages) > MAX_MESSAGES:
+        raise HTTPException(status_code=413, detail="too many messages")
+
+    total_chars = 0
+    for message in messages:
+        if not isinstance(message, dict):
+            raise HTTPException(status_code=400, detail="invalid message")
+        content = _msg_text(message)
+        if len(content) > MAX_MESSAGE_CHARS:
+            raise HTTPException(status_code=413, detail="message too large")
+        total_chars += len(content)
+        if total_chars > MAX_TOTAL_MESSAGE_CHARS:
+            raise HTTPException(status_code=413, detail="messages too large")
+    return messages
 
 
 @app.get("/health")
@@ -539,14 +570,28 @@ async def list_models() -> dict[str, Any]:
 async def chat_completions(request: Request) -> JSONResponse:
     # Auth: same key OpenWebUI uses to talk to LiteLLM
     auth = request.headers.get("authorization", "")
-    expected = f"Bearer {PIPELINE_KEY}".strip()
-    if PIPELINE_KEY and auth.strip() != expected:
+    if not _authorized_bearer(auth, PIPELINE_KEY):
         raise HTTPException(status_code=401, detail="invalid api key")
 
-    payload = await request.json()
-    messages = payload.get("messages") or []
-    if not messages:
-        raise HTTPException(status_code=400, detail="messages required")
+    content_length = request.headers.get("content-length")
+    if content_length:
+        try:
+            if int(content_length) > MAX_REQUEST_BYTES:
+                raise HTTPException(status_code=413, detail="request too large")
+        except ValueError:
+            raise HTTPException(status_code=400, detail="invalid content length") from None
+
+    body = await request.body()
+    if len(body) > MAX_REQUEST_BYTES:
+        raise HTTPException(status_code=413, detail="request too large")
+    try:
+        payload = json.loads(body)
+    except json.JSONDecodeError:
+        raise HTTPException(status_code=400, detail="invalid json") from None
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="invalid request")
+
+    messages = _validate_messages(payload.get("messages"))
     requested_model = payload.get("model") or ASSISTANT_MODEL
     if requested_model not in {ASSISTANT_MODEL, HERMES_MODEL}:
         raise HTTPException(status_code=404, detail="model not found")

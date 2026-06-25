@@ -13,4 +13,4 @@ Rules:
 - One job per section. If a section does two jobs, split it.
 - Cut anything that sounds templated, overexplained, or self-congratulatory.
 
-Source: /Users/bas/.claude/skills/article-writing/SKILL.md
+Source: locally adapted from the `article-writing` skill.

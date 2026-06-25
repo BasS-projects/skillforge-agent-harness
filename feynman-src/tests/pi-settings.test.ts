@@ -130,6 +130,7 @@ test("normalizeFeynmanSettings seeds OpenCode Go Kimi as the preferred OpenCode 
 	const bundledSettingsPath = join(root, "bundled-settings.json");
 	const authPath = join(root, "auth.json");
 
+	delete process.env.OPENAI_API_KEY;
 	writeFileSync(bundledSettingsPath, "{}\n", "utf8");
 	writeFileSync(authPath, JSON.stringify({ "opencode-go": { type: "api_key", key: "opencode-test-key" } }) + "\n", "utf8");
 

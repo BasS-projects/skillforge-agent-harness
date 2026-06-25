@@ -53,10 +53,17 @@ Planned, not yet implemented as the full vision:
 
 2. Edit `.env`:
 
-   - set `LITELLM_MASTER_KEY`
+   Generate independent secrets first:
+
+   ```bash
+   python3 -c "import secrets; print(secrets.token_urlsafe(32))"
+   ```
+
+   - set distinct generated values for `LITELLM_MASTER_KEY`,
+     `HERMES_API_SERVER_KEY`, `OPENWEBUI_AUTH_KEY`, and `WEBUI_SECRET_KEY`
    - set provider API key/base, for example `GATEWAY_API_KEY` and `GATEWAY_API_BASE`
    - set `OBSIDIAN_VAULT_PATH`
-   - set `OPENWEBUI_ADMIN_PASSWORD` (the email+password login)
+   - set a strong, unique `OPENWEBUI_ADMIN_PASSWORD`
    - leave `OPENWEBUI_API_KEY` empty for the first boot; it is the exporter's key, separate from browser login, Conduit JWT login, and `OPENWEBUI_AUTH_KEY`
 
 3. Start the UI, LiteLLM, Valkey, and SearXNG:
@@ -95,7 +102,7 @@ OpenWebUI runs with `WEBUI_AUTH=True` and a single seeded `admin@local` user. Si
 
 Browser login:
 
-- **Email + password** — `admin@local` / `OPENWEBUI_ADMIN_PASSWORD` (set in `.env`; this can be `a` for the local single-user stack).
+- **Email + password** — `admin@local` / `OPENWEBUI_ADMIN_PASSWORD` from `.env`.
 
 Conduit/mobile Token login:
 
@@ -103,7 +110,9 @@ Conduit/mobile Token login:
 docker compose exec openwebui python /app/print_jwt.py
 ```
 
-Paste the full output. This is a signed OpenWebUI JWT without the `Bearer ` prefix. Do not paste `OPENWEBUI_AUTH_KEY` or `sk-a` into clients that say OpenWebUI API keys are not supported for streaming.
+Paste the full output. This is a signed OpenWebUI JWT without the `Bearer `
+prefix. Do not paste `OPENWEBUI_AUTH_KEY` into clients that say OpenWebUI API
+keys are not supported for streaming.
 
 `OPENWEBUI_AUTH_KEY` is still seeded into the OpenWebUI `api_key` table for API-compatible routes and scripts. Override it in `.env` to rotate that API key; rotating is just `docker compose restart openwebui`.
 
@@ -230,7 +239,9 @@ Change the provider model behind each alias in `.env`. Keep the alias names stab
 
 The old skill pipe functions are intentionally removed from OpenWebUI's `function` table at startup. Do not re-add them to make skills visible in Conduit; they show up as separate models and clutter the picker. The intended model surface is `assistant` only, except for user-created admin models such as `arena-model`.
 
-Hermes-primary mode: run Hermes outside Docker with the `openwebui` profile at `HERMES_HOME=/Users/bas/.hermes/profiles/openwebui`, enable its API server on `127.0.0.1:8642`, then start OpenWebUI with the override:
+Hermes-primary mode: run Hermes outside Docker with the `openwebui` profile at
+`HERMES_HOME=$HOME/.hermes/profiles/openwebui`, enable its API server on
+`127.0.0.1:8642`, then start OpenWebUI with the override:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.hermes.yml up -d portal litellm searxng pipeline openwebui

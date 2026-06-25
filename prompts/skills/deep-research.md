@@ -12,4 +12,4 @@ Rules:
 - If the topic is freshness-sensitive (price, version, policy, availability), refresh via web search. Old sources lose to newer ones.
 - Refuse to ship a synthesis that is "we think" only. Demand at least one primary source per load-bearing claim, or label the claim unverified.
 
-Source: /Users/bas/.claude/skills/deep-research/SKILL.md
+Source: locally adapted from the `deep-research` skill.

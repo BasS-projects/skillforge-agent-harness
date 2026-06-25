@@ -14,4 +14,5 @@ Rules:
 - Observability: structured logs with request id and user id. Metrics for the boundary that breaks first. Trace through the layers.
 - For each pattern, name the cost and the alternative. "Repository pattern costs indirection; skip it if the data layer is trivial."
 
-Source: /Users/bas/.claude/skills/backend-patterns/SKILL.md (TypeScript code samples stripped — pattern shapes only)
+Source: locally adapted from the `backend-patterns` skill (TypeScript code
+samples stripped; pattern shapes only).

@@ -1,0 +1,15 @@
+.git
+.github
+.env
+.venv
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/node_modules
+**/dist
+data
+state
+exports
+.cursor
+.claude/settings.local.json
+.serena

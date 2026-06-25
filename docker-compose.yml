@@ -3,7 +3,7 @@ services:
     image: ghcr.io/berriai/litellm:v1.83.7-stable
     command: ["--config", "/app/config.yaml", "--port", "4000"]
     environment:
-      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:-sk-change-me-local-litellm}
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?set LITELLM_MASTER_KEY in .env}
       GATEWAY_API_KEY: ${GATEWAY_API_KEY:-}
       GATEWAY_API_BASE: ${GATEWAY_API_BASE:-https://api.openai.com/v1}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
@@ -15,6 +15,8 @@ services:
       - ./litellm/config.yaml:/app/config.yaml:ro
     ports:
       - "127.0.0.1:${LITELLM_PORT:-4000}:4000"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     restart: unless-stopped
 
   pipeline:
@@ -22,9 +24,9 @@ services:
       context: ./pipeline
     environment:
       LITELLM_BASE: http://litellm:4000/v1
-      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:-sk-change-me-local-litellm}
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?set LITELLM_MASTER_KEY in .env}
       HERMES_BASE: ${HERMES_OPENAI_API_BASE_URL:-http://host.docker.internal:8642/v1}
-      HERMES_API_SERVER_KEY: ${HERMES_API_SERVER_KEY:-sk-change-me-hermes}
+      HERMES_API_SERVER_KEY: ${HERMES_API_SERVER_KEY:?set HERMES_API_SERVER_KEY in .env}
       HERMES_MODEL: ${HERMES_DEFAULT_MODEL:-hermes-agent}
       LITELLM_ASSISTANT_DISPLAY_NAME: ${LITELLM_ASSISTANT_DISPLAY_NAME:-}
       COMPACT_THRESHOLD_TOKENS: ${COMPACT_THRESHOLD_TOKENS:-6000}
@@ -62,6 +64,10 @@ services:
       RERANKER_TOP_N: ${RERANKER_TOP_N:-8}
       FEYNMAN_API_BASE: ${FEYNMAN_API_BASE:-http://feynman:8000}
       FEYNMAN_TIMEOUT_SECONDS: ${FEYNMAN_TIMEOUT_SECONDS:-600}
+      PIPELINE_MAX_REQUEST_BYTES: ${PIPELINE_MAX_REQUEST_BYTES:-1048576}
+      PIPELINE_MAX_MESSAGES: ${PIPELINE_MAX_MESSAGES:-100}
+      PIPELINE_MAX_MESSAGE_CHARS: ${PIPELINE_MAX_MESSAGE_CHARS:-100000}
+      PIPELINE_MAX_TOTAL_MESSAGE_CHARS: ${PIPELINE_MAX_TOTAL_MESSAGE_CHARS:-500000}
     volumes:
       - ./prompts:/app/prompts:ro
     depends_on:
@@ -69,6 +75,11 @@ services:
       - feynman
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     restart: unless-stopped
 
   portal:
@@ -79,6 +90,9 @@ services:
       - ./portal:/srv/portal:ro
     ports:
       - "${PORTAL_BIND_ADDR:-127.0.0.1}:${PORTAL_PORT:-3010}:8000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     restart: unless-stopped
 
   valkey:
@@ -89,6 +103,8 @@ services:
       timeout: 3s
       retries: 5
       start_period: 5s
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     restart: unless-stopped
 
   searxng:
@@ -101,6 +117,8 @@ services:
       - ./searxng/limiter.toml:/etc/searxng/limiter.toml:ro
     ports:
       - "${SEARXNG_BIND_ADDR:-127.0.0.1}:${SEARXNG_PORT:-8080}:8080"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     restart: unless-stopped
 
   tailscale:
@@ -137,7 +155,7 @@ services:
     image: ghcr.io/open-webui/open-webui@sha256:7f1b0a1a50cfbac23da3b16f96bc968fd757b26dc9e54e93813d61768ea9184e
     environment:
       OPENAI_API_BASE_URL: http://pipeline:8000/v1
-      OPENAI_API_KEY: ${LITELLM_MASTER_KEY:-sk-change-me-local-litellm}
+      OPENAI_API_KEY: ${LITELLM_MASTER_KEY:?set LITELLM_MASTER_KEY in .env}
       # Auth ON. Single admin user + API key, both seeded from env.
       # Browser login: $OPENWEBUI_ADMIN_EMAIL + $OPENWEBUI_ADMIN_PASSWORD.
       # Client token login: run `docker compose exec openwebui python /app/print_jwt.py`.
@@ -157,14 +175,14 @@ services:
       # the user via the OpenWebUI signup form (which is disabled anyway).
       OPENWEBUI_ADMIN_EMAIL: ${OPENWEBUI_ADMIN_EMAIL:-admin@local}
       OPENWEBUI_ADMIN_NAME: ${OPENWEBUI_ADMIN_NAME:-Admin}
-      OPENWEBUI_ADMIN_PASSWORD: ${OPENWEBUI_ADMIN_PASSWORD:-}
+      OPENWEBUI_ADMIN_PASSWORD: ${OPENWEBUI_ADMIN_PASSWORD:?set OPENWEBUI_ADMIN_PASSWORD in .env}
       # API key value for OpenWebUI API compatibility. This is not the JWT
       # required by strict Token-login clients.
-      OPENWEBUI_AUTH_KEY: ${OPENWEBUI_AUTH_KEY:-${LITELLM_MASTER_KEY:-sk-change-me-local-litellm}}
+      OPENWEBUI_AUTH_KEY: ${OPENWEBUI_AUTH_KEY:?set OPENWEBUI_AUTH_KEY in .env}
       # Stable JWT signing key. Without this OpenWebUI regenerates the key on
       # every container start, invalidating all live session cookies after a
       # `docker compose build` — the user gets logged out on every rebuild.
-      WEBUI_SECRET_KEY: ${WEBUI_SECRET_KEY:-}
+      WEBUI_SECRET_KEY: ${WEBUI_SECRET_KEY:?set WEBUI_SECRET_KEY in .env}
       # OpenWebUI reads this user setting as "turn web search on by default".
       # Per-chat manual toggle-off still wins for that chat request.
       OPENWEBUI_DEFAULT_WEB_SEARCH: ${OPENWEBUI_DEFAULT_WEB_SEARCH:-always}
@@ -201,6 +219,7 @@ services:
     command: ["bash", "-c", "bash /app/seed.sh && exec /app/backend/start.sh"]
     ports:
       - "${OPENWEBUI_BIND_ADDR:-127.0.0.1}:${OPENWEBUI_PORT:-3000}:8080"
+    security_opt: [no-new-privileges:true]
     depends_on:
       - pipeline
       - searxng
@@ -223,6 +242,11 @@ services:
     volumes:
       - ${OBSIDIAN_VAULT_PATH:-./data/obsidian-vault}:/vault
       - km-exporter-state:/state
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     depends_on:
       - openwebui
     restart: unless-stopped
@@ -234,6 +258,11 @@ services:
       RERANKER_MODEL: ${RERANKER_MODEL:-BAAI/bge-reranker-base}
     profiles:
       - research
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     restart: unless-stopped
 
   feynman:
@@ -243,15 +272,24 @@ services:
     environment:
       FEYNMAN_SKIP_VERSION_CHECK: 1
       FEYNMAN_API_BASE: http://feynman:8000
-      FEYNMAN_HOME: /root
-      FEYNMAN_WEB_SEARCH_CONFIG: /root/.feynman/web-search.json
+      FEYNMAN_HOME: /home/node
+      FEYNMAN_WEB_SEARCH_CONFIG: /home/node/.feynman/web-search.json
       SEARXNG_BASE_URL: http://searxng:8080
       OPENAI_API_BASE: http://litellm:4000/v1
       OPENAI_BASE_URL: http://litellm:4000/v1
-      OPENAI_API_KEY: ${LITELLM_MASTER_KEY:-sk-change-me-local-litellm}
+      OPENAI_API_KEY: ${LITELLM_MASTER_KEY:?set LITELLM_MASTER_KEY in .env}
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?set LITELLM_MASTER_KEY in .env}
+      FEYNMAN_MAX_REQUEST_BYTES: ${FEYNMAN_MAX_REQUEST_BYTES:-64kb}
+      FEYNMAN_MAX_TOPIC_CHARS: ${FEYNMAN_MAX_TOPIC_CHARS:-20000}
       LITELLM_ASSISTANT_MODEL: ${LITELLM_ASSISTANT_MODEL:-openai/gpt-4o-mini}
     volumes:
-      - feynman-data:/root/.feynman
+      - feynman-data:/home/node/.feynman
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /home/node/.npm
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     depends_on:
       - litellm
       - searxng

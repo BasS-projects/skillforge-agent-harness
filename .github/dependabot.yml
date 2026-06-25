@@ -1,0 +1,38 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: npm
+    directory: /feynman
+    schedule:
+      interval: weekly
+  - package-ecosystem: npm
+    directory: /feynman-src
+    schedule:
+      interval: weekly
+  - package-ecosystem: npm
+    directory: /feynman-src/website
+    schedule:
+      interval: weekly
+  - package-ecosystem: pip
+    directory: /pipeline
+    schedule:
+      interval: weekly
+  - package-ecosystem: pip
+    directory: /km-exporter
+    schedule:
+      interval: weekly
+  - package-ecosystem: pip
+    directory: /reranker
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
