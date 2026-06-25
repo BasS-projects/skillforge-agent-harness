@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -125,3 +126,61 @@ def test_run_once_suggester_exception_does_not_crash(mock_settings: Settings, tm
 
             assert result["suggested_count"] == 0
             assert result["suggested"] == []
+
+
+def test_run_once_suggestion_positive_path(mock_settings: Settings) -> None:
+    """When a session qualifies (decision notes above threshold), a draft file is created."""
+    mock_settings.vault_path.mkdir(parents=True, exist_ok=True)
+    (mock_settings.vault_path / mock_settings.notes_dir).mkdir(parents=True, exist_ok=True)
+
+    # Create a mock export with one session having 2 decision notes
+    # Each decision note scores 2 points; 2 notes = 4 points >= min_score(3)
+    export_data = {
+        "chats": [
+            {
+                "id": "test-chat-1",
+                "title": "Test Decision Chat",
+                "created_at": int(time.time()),
+                "history": {
+                    "messages": [
+                        {
+                            "role": "user",
+                            "content": "What should we use for authentication?",
+                        },
+                        {
+                            "role": "assistant",
+                            "content": "I've decided we should use JWT tokens for stateless authentication. This provides good security and scalability.",
+                        },
+                        {
+                            "role": "user",
+                            "content": "Any other considerations?",
+                        },
+                        {
+                            "role": "assistant",
+                            "content": "Yes, I decided to add refresh token rotation for enhanced security. This pattern is industry standard.",
+                        },
+                    ]
+                },
+            }
+        ]
+    }
+
+    with patch("km_exporter.runner.OpenWebUIClient") as mock_client_class:
+        mock_client = MagicMock()
+        mock_client_class.return_value = mock_client
+        mock_client.export_chats.return_value = export_data
+
+        result = run_once(mock_settings)
+
+        # Should have extracted 2 decision candidates
+        assert result["candidate_count"] == 2
+        assert result["written_count"] == 2
+        # Should have suggested at least 1 skill (2 decisions score 4 >= min_score 3)
+        assert result["suggested_count"] > 0
+        assert len(result["suggested"]) > 0
+
+        # Verify at least one file exists in the pending dir
+        pending_dir = mock_settings.vault_path / mock_settings.skill_pending_dir
+        assert pending_dir.exists()
+        skill_files = list(pending_dir.glob("*.md"))
+        assert len(skill_files) > 0
