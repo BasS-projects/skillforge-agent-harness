@@ -45,7 +45,7 @@ def write_notes(
             if candidate.note_id in processed:
                 continue
             subfolder = _TYPE_SUBFOLDER.get(candidate.note_type, "notes")
-            out_dir = vault_path / subfolder
+            out_dir = vault_path / notes_dir / subfolder
             out_dir.mkdir(parents=True, exist_ok=True)
             out_path = out_dir / f"{_slug(candidate.title)}-{candidate.note_id}.md"
             out_path.write_text(render_note(candidate), encoding="utf-8")
@@ -80,8 +80,8 @@ def render_note(candidate: NoteCandidate) -> str:
         status = _calc_status(expires_at)
         confidence = _confidence_for_source_type(candidate.source_type)
         frontmatter += [
-            f'source_type: {candidate.source_type or "other"}',
-            f'checked_at: "{candidate.checked_at}"',
+            f'source_type: "{_escape_yaml(candidate.source_type or "other")}"',
+            f'checked_at: "{_escape_yaml(candidate.checked_at)}"',
             f'expires_at: "{expires_at}"',
             f'status: {status}',
             f'confidence: {confidence}',

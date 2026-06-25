@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -65,7 +66,19 @@ def parse_ledger(text: str) -> list[dict[str, str | int]]:
         for line in chunk.strip().splitlines():
             if ": " in line:
                 k, v = line.split(": ", 1)
-                entry[k.strip()] = int(v) if k.strip() == "ttl_days" else v.strip()
+                k = k.strip()
+                v = v.strip()
+                if k == "ttl_days":
+                    try:
+                        entry[k] = int(v)
+                    except ValueError:
+                        entry[k] = 14
+                elif k == "checked_at":
+                    # Only accept values that look like ISO datetimes
+                    if v.startswith("20") and "T" in v:
+                        entry[k] = v
+                else:
+                    entry[k] = v
         if "url" in entry:
             entries.append(entry)
     return entries
@@ -77,15 +90,20 @@ def strip_ledger(text: str) -> str:
 
 
 def extract_candidates(export_data: Any, max_notes: int = 50) -> list[NoteCandidate]:
+    log = logging.getLogger(__name__)
     candidates: list[NoteCandidate] = []
     for chat in _iter_chats(export_data):
         chat_id = _chat_id(chat)
         title = _chat_title(chat)
         created_at = _created_at(chat)
-        for text in _iter_message_text(chat):
+        for role, text in _iter_message_text(chat):
             if len(candidates) >= max_notes:
                 return candidates
-            candidate = _candidate_from_text(text, chat_id, title, created_at)
+            try:
+                candidate = _candidate_from_text(text, chat_id, title, created_at, role=role)
+            except Exception as exc:
+                log.warning("Skipping malformed message in chat %s: %s", chat_id, exc)
+                continue
             if candidate:
                 candidates.append(candidate)
     return _dedupe(candidates)
@@ -135,7 +153,7 @@ def _created_at(chat: dict[str, Any]) -> int | None:
     return None
 
 
-def _iter_message_text(chat: dict[str, Any]) -> Iterable[str]:
+def _iter_message_text(chat: dict[str, Any]) -> Iterable[tuple[str, str]]:
     history = chat.get("history")
     nested = chat.get("chat")
     if isinstance(nested, dict):
@@ -147,12 +165,14 @@ def _iter_message_text(chat: dict[str, Any]) -> Iterable[str]:
             for message in messages.values():
                 text = _message_content(message)
                 if text:
-                    yield text
+                    role = message.get("role", "unknown") if isinstance(message, dict) else "unknown"
+                    yield role, text
         elif isinstance(messages, list):
             for message in messages:
                 text = _message_content(message)
                 if text:
-                    yield text
+                    role = message.get("role", "unknown") if isinstance(message, dict) else "unknown"
+                    yield role, text
 
     for key in ("messages", "chat"):
         value = chat.get(key)
@@ -160,7 +180,8 @@ def _iter_message_text(chat: dict[str, Any]) -> Iterable[str]:
             for message in value:
                 text = _message_content(message)
                 if text:
-                    yield text
+                    role = message.get("role", "unknown") if isinstance(message, dict) else "unknown"
+                    yield role, text
 
 
 def _message_content(message: Any) -> str:
@@ -178,8 +199,8 @@ def _message_content(message: Any) -> str:
     return str(content).strip()
 
 
-def _candidate_from_text(text: str, chat_id: str, title: str, created_at: int | None) -> NoteCandidate | None:
-    ledger_entries = parse_ledger(text)
+def _candidate_from_text(text: str, chat_id: str, title: str, created_at: int | None, role: str = "assistant") -> NoteCandidate | None:
+    ledger_entries = parse_ledger(text) if role == "assistant" else []
     text_clean = strip_ledger(text)
     clean, secret_count, too_sensitive = redact_secrets(text_clean.strip())
     if too_sensitive or len(clean) < 40:
