@@ -23,7 +23,7 @@ dev = [
     "pydantic==2.9.2",
     "pypdf>=4.0",
     "pytest>=8",
-    "pytest-asyncio>=0.23",
+    "pytest-asyncio>=1.4.0",
     "trafilatura>=1.6",
     "uvicorn[standard]==0.32.0",
 ]
