@@ -8,7 +8,7 @@ dependencies = [
     "pydantic==2.9.2",
     "pypdf>=4.0",
     "trafilatura>=1.6",
-    "uvicorn[standard]==0.32.0",
+    "uvicorn[standard]==0.49.0",
 ]
 
 [tool.pytest.ini_options]
@@ -25,5 +25,5 @@ dev = [
     "pytest>=8",
     "pytest-asyncio>=0.23",
     "trafilatura>=1.6",
-    "uvicorn[standard]==0.32.0",
+    "uvicorn[standard]==0.49.0",
 ]
