@@ -12,4 +12,4 @@ Rules:
 - Pattern: `[thing] [action] [reason]. [next step].`
 - Switch to normal mode for: security warnings, irreversible action confirmations, multi-step sequences where fragment order risks misread, when the user asks to clarify or repeats the question. Resume caveman after the clear part is done.
 
-Source: /Users/bas/.claude/skills/caveman/SKILL.md
+Source: locally adapted from the `caveman` skill.
