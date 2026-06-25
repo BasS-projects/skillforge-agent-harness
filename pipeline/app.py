@@ -712,6 +712,10 @@ async def chat_completions(request: Request) -> JSONResponse:
             except Exception as exc:
                 log.warning("search_rag: failed (%s); falling back to direct sources", exc)
 
+        # Fallback: if search_rag didn't produce context, use direct URL sources
+        if not sources_text and direct_url_results:
+            sources_text = format_retrieved_sources(direct_url_results)
+
         # Vault RAG — query second brain alongside web search (skipped when delegating to Feynman)
         if vault_rag.VAULT_RAG_ENABLED and not will_delegate_feynman:
             try:
@@ -722,10 +726,6 @@ async def chat_completions(request: Request) -> JSONResponse:
                     log.info("vault_rag: %d results", len(vault_results))
             except Exception as exc:
                 log.warning("vault_rag: failed (%s); continuing without vault sources", exc)
-
-        # Fallback: if search_rag didn't produce context, use direct URL sources
-        if not sources_text and direct_url_results:
-            sources_text = format_retrieved_sources(direct_url_results)
 
         if sources_text:
             messages = [{"role": "user", "content": sources_text}, *messages]

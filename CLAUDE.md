@@ -1,0 +1,103 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Commands
+
+### Stack lifecycle
+
+```bash
+# Core stack (UI + pipeline + LiteLLM + Valkey + SearXNG)
+docker compose up -d portal litellm valkey searxng openwebui
+
+# Optional: Hermes-primary mode
+docker compose -f docker-compose.yml -f docker-compose.hermes.yml up -d portal litellm searxng pipeline openwebui
+
+# Optional: cross-encoder reranker (--profile research)
+docker compose --profile research up -d reranker
+
+# Rebuild pipeline after code changes
+docker compose build pipeline && docker compose up -d pipeline
+
+# Get OpenWebUI token login JWT
+docker compose exec openwebui python /app/print_jwt.py
+```
+
+### Pipeline tests (run from `pipeline/`)
+
+```bash
+cd pipeline
+uv run pytest                          # all tests
+uv run pytest tests/test_link_reader.py  # single file
+uv run pytest -k test_cache            # single test pattern
+```
+
+### km-exporter tests (run from repo root)
+
+```bash
+uv run pytest                          # uses pyproject.toml testpaths=km-exporter/tests
+```
+
+## Architecture
+
+### Request flow
+
+```
+User → OpenWebUI → pipeline (FastAPI) → LiteLLM → provider API
+                        ↓
+                  search_rag.py → SearXNG → deep-fetch pages → reranker (optional)
+                  link_reader.py → direct URL fetch (or SearXNG fallback)
+                  Feynman sidecar → SearXNG (deep research delegation)
+```
+
+OpenWebUI talks only to `http://pipeline:8000/v1`. The pipeline exposes two model IDs: `assistant` and `hermes-agent`. All skill routing, link reading, search/RAG, compaction, and verifier tags happen inside the pipeline before the upstream call.
+
+### Pipeline (`pipeline/app.py`)
+
+Single FastAPI app. Key responsibilities:
+- **Auth**: validates `LITELLM_MASTER_KEY` bearer token on every request
+- **Input limits**: `MAX_REQUEST_BYTES`, `MAX_MESSAGES`, `MAX_MESSAGE_CHARS`, `MAX_TOTAL_MESSAGE_CHARS`
+- **Skill resolution** (in order): `@skill` prefix token → native OpenWebUI `PIPELINE_SKILL_ID:` marker → classifier model fallback
+- **Link reader**: detects URLs in the latest user message, fetches with timeouts/byte limits, injects source context
+- **Search/RAG**: when `SEARCH_RAG_ENABLED`, queries SearXNG, heuristically ranks, deep-fetches top results, optionally reranks
+- **Hermes forwarding**: requests for `hermes-agent` are enriched then forwarded to `host.docker.internal:8642`
+- **Compaction**: `/compact` command or auto-trigger at `COMPACT_THRESHOLD_TOKENS` summarises old turns
+- **Verifier**: appends `[VERIFIED]`/`[UNVERIFIED]` tags to assistant responses
+
+Prompts live in `prompts/` (mounted read-only). Skills are `prompts/skills/*.md`. Adding a new skill requires: adding the `.md` file, adding its name to `VALID_SKILLS` in `app.py`, and adding it to `CLASSIFIER_LABEL_RE`.
+
+### LiteLLM (`litellm/config.yaml`)
+
+Three stable internal aliases: `assistant`, `classifier`, `verifier`. All backed by env-configurable provider models. Change the backing model in `.env`; never change the alias names (OpenWebUI and pipeline hardcode them).
+
+### SearXNG (`searxng/`)
+
+Uses Valkey for caching (`server.limiter: true`). `limiter.toml` controls bot-rate limiting. Internal clients (pipeline, Feynman, OpenWebUI) do not send `X-Forwarded-For`, so they hit SearXNG as the same "user".
+
+### Feynman (`feynman/`)
+
+Node.js Express sidecar wrapping the `feynman-src` TypeScript CLI. Exposes `/health` and `/research`. The pipeline delegates to it for `@deep-research` skills when `FEYNMAN_API_BASE` is reachable. Auth: same `LITELLM_MASTER_KEY` bearer.
+
+### km-exporter (`km-exporter/`)
+
+Scheduled Python service. Reads OpenWebUI chat history via its export API (`OPENWEBUI_API_KEY`), writes curated Markdown to `OBSIDIAN_VAULT_PATH`, optionally uploads to an OpenWebUI Knowledge collection (`OPENWEBUI_KNOWLEDGE_ID`).
+
+## Key env variables
+
+See `.env.example` for the full contract. Critical ones:
+
+| Variable | Purpose |
+|----------|---------|
+| `LITELLM_MASTER_KEY` | Shared auth token: pipeline ↔ LiteLLM, OpenWebUI ↔ pipeline, Feynman ↔ pipeline |
+| `HERMES_API_SERVER_KEY` | Auth for external Hermes API server |
+| `OPENWEBUI_AUTH_KEY` | Seeded OpenWebUI API key (for scripts, not browser login) |
+| `WEBUI_SECRET_KEY` | Stable JWT signing key; losing it logs out all active sessions |
+| `LITELLM_ASSISTANT_MODEL` | Provider model behind the `assistant` alias (e.g. `openai/gpt-4o-mini`) |
+
+## Operational notes
+
+- **Volume warning**: `openwebui-data` holds all chat history, users, native skills. `docker compose down -v` wipes it.
+- **`ENABLE_PERSISTENT_CONFIG=False`**: OpenWebUI config is authoritative from env, not the DB. Model list, web search defaults, etc. are all env-driven.
+- **Old skill pipe functions**: intentionally removed from the OpenWebUI `function` table at startup. Do not re-add them; they appear as extra models and clutter the picker.
+- **Tailscale**: runs on the host by default. The `tailscale` compose profile is only for an explicit separate tailnet node.
+- **Reranker**: disabled by default (`RERANKER_ENABLED=False`). Enable via the `research` compose profile.
