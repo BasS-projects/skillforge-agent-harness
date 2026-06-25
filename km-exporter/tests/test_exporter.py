@@ -131,3 +131,19 @@ def test_idempotent_writes(tmp_path: Path) -> None:
 
     assert len(first) == 3
     assert second == []
+
+
+def test_candidate_with_private_tag() -> None:
+    text = "This is a confidential note. #private. The architecture should remain undisclosed."
+    candidate = _candidate_from_text(text, "chat-6", "Test", None)
+    assert candidate is not None
+    assert candidate.private is True
+    assert "private" in candidate.tags
+
+
+def test_candidate_without_private_tag() -> None:
+    text = "This is a public note about our decision to use Redis."
+    candidate = _candidate_from_text(text, "chat-7", "Test", None)
+    assert candidate is not None
+    assert candidate.private is False
+    assert "private" not in candidate.tags

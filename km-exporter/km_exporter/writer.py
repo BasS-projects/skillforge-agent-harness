@@ -123,6 +123,10 @@ def render_note(
         f'id: "{candidate.note_id}"',
         f'title: "{_escape_yaml(candidate.title)}"',
         f"type: {candidate.note_type}",
+    ]
+    if candidate.private:
+        frontmatter.append("private: true")
+    frontmatter += [
         f'source_chat_id: "{_escape_yaml(candidate.source_chat_id)}"',
         f'source_chat_title: "{_escape_yaml(candidate.source_title)}"',
         f'source_created_at: "{created}"',
