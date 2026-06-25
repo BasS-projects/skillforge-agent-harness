@@ -62,11 +62,22 @@ def run_once(settings: Settings) -> dict:
             import logging as _log
             _log.getLogger(__name__).warning("skill_suggester: failed (%s); continuing", exc)
 
+    # P4: respect privacy — global mode + per-note #private tag
+    uploadable: list[Path]
+    if settings.note_privacy == "private" or not settings.openwebui_knowledge_id:
+        uploadable = []
+    else:
+        # Filter out individual private notes
+        private_note_ids = {c.note_id for c in candidates if c.private}
+        uploadable = [
+            p for p in written
+            if not any(nid in str(p) for nid in private_note_ids)
+        ]
+
     uploaded: list[dict[str, str]] = []
-    if settings.openwebui_knowledge_id:
-        for path in written:
-            file_id = client.upload_file_to_knowledge(Path(path), settings.openwebui_knowledge_id)
-            uploaded.append({"path": str(path), "file_id": file_id})
+    for path in uploadable:
+        file_id = client.upload_file_to_knowledge(Path(path), settings.openwebui_knowledge_id)
+        uploaded.append({"path": str(path), "file_id": file_id})
 
     return {
         "candidate_count": len(candidates),
