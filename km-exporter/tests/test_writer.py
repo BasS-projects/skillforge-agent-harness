@@ -1,0 +1,127 @@
+from __future__ import annotations
+
+import datetime
+from pathlib import Path
+
+from km_exporter.extractor import NoteCandidate
+from km_exporter.writer import (
+    _calc_expires_at,
+    _calc_status,
+    _confidence_for_source_type,
+    render_note,
+    write_notes,
+)
+
+
+def _make_candidate(**kwargs) -> NoteCandidate:
+    defaults: dict = {
+        "note_id": "test-id-1",
+        "title": "Test Note",
+        "body": "Some test body content.",
+        "tags": ["test"],
+        "source_chat_id": "chat-123",
+        "source_title": "Test Chat",
+        "source_created_at": 1719000000,
+    }
+    defaults.update(kwargs)
+    return NoteCandidate(**defaults)
+
+
+# --- render_note tests ---
+
+def test_render_note_uses_note_type_in_frontmatter() -> None:
+    candidate = _make_candidate(note_type="source")
+    content = render_note(candidate)
+    assert "type: source" in content
+    assert "type: ai-chat-km" not in content
+
+
+def test_render_note_with_checked_at_adds_freshness_block() -> None:
+    candidate = _make_candidate(
+        checked_at="2026-06-25T10:00:00Z",
+        ttl_days=30,
+        source_type="official_docs",
+    )
+    content = render_note(candidate)
+    assert "expires_at:" in content
+    assert "status: fresh" in content
+    assert "confidence: high" in content
+
+
+def test_render_note_no_checked_at_omits_freshness_block() -> None:
+    candidate = _make_candidate()
+    content = render_note(candidate)
+    assert "expires_at:" not in content
+    assert "source_type:" not in content
+    assert "status:" not in content
+    assert "confidence:" not in content
+
+
+# --- _calc_status tests ---
+
+def test_calc_status_future_more_than_7_days_is_fresh() -> None:
+    future = (
+        datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=10)
+    ).strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert _calc_status(future) == "fresh"
+
+
+def test_calc_status_within_7_days_is_expiring() -> None:
+    soon = (
+        datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=3)
+    ).strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert _calc_status(soon) == "expiring"
+
+
+def test_calc_status_past_is_stale() -> None:
+    past = (
+        datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=1)
+    ).strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert _calc_status(past) == "stale"
+
+
+# --- _confidence_for_source_type tests ---
+
+def test_confidence_official_docs_is_high() -> None:
+    assert _confidence_for_source_type("official_docs") == "high"
+
+
+def test_confidence_community_is_medium() -> None:
+    assert _confidence_for_source_type("community") == "medium"
+
+
+def test_confidence_news_is_low() -> None:
+    assert _confidence_for_source_type("news") == "low"
+
+
+def test_confidence_none_defaults_to_medium() -> None:
+    assert _confidence_for_source_type(None) == "medium"
+
+
+# --- write_notes subfolder routing tests ---
+
+def test_write_notes_routes_claim_to_claims_subfolder(tmp_path: Path) -> None:
+    state: dict = {"processed_note_ids": []}
+    manifest_path = tmp_path / "manifest.jsonl"
+    candidate = _make_candidate(note_id="claim-1", note_type="claim")
+    written = write_notes(tmp_path, "notes", [candidate], state, manifest_path)
+    assert len(written) == 1
+    assert written[0].parent.name == "claims"
+
+
+def test_write_notes_routes_source_to_sources_subfolder(tmp_path: Path) -> None:
+    state: dict = {"processed_note_ids": []}
+    manifest_path = tmp_path / "manifest.jsonl"
+    candidate = _make_candidate(note_id="src-1", note_type="source")
+    written = write_notes(tmp_path, "notes", [candidate], state, manifest_path)
+    assert len(written) == 1
+    assert written[0].parent.name == "sources"
+
+
+def test_write_notes_routes_decision_to_decisions_subfolder(tmp_path: Path) -> None:
+    state: dict = {"processed_note_ids": []}
+    manifest_path = tmp_path / "manifest.jsonl"
+    candidate = _make_candidate(note_id="dec-1", note_type="decision")
+    written = write_notes(tmp_path, "notes", [candidate], state, manifest_path)
+    assert len(written) == 1
+    assert written[0].parent.name == "decisions"
