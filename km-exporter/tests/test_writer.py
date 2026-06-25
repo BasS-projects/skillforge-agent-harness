@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 from km_exporter.extractor import NoteCandidate
 from km_exporter.writer import (
@@ -179,3 +180,33 @@ def test_render_note_graph_none_default_no_error() -> None:
     content = render_note(candidate)  # default graph=None
     assert isinstance(content, str)
     assert "## Source" in content
+
+
+# --- write_notes graph upsert best-effort tests ---
+
+def test_write_notes_upsert_exception_still_writes_file(tmp_path: Path) -> None:
+    """graph.upsert_note raising must not abort the write or propagate."""
+    state: dict = {"processed_note_ids": []}
+    manifest_path = tmp_path / "manifest.jsonl"
+    candidate = _make_candidate(note_id="exc-1", title="GitHub Copilot integration", note_type="note")
+
+    graph = MagicMock()
+    graph.upsert_note.side_effect = RuntimeError("DB locked")
+
+    written = write_notes(tmp_path, "notes", [candidate], state, manifest_path, graph=graph)
+
+    assert len(written) == 1
+    assert written[0].exists()
+    assert written[0].read_text(encoding="utf-8").startswith("---")
+
+
+def test_write_notes_max_entities_passed_to_extract(tmp_path: Path) -> None:
+    """write_notes must forward max_entities as limit= to extract_entities."""
+    state: dict = {"processed_note_ids": []}
+    manifest_path = tmp_path / "manifest.jsonl"
+    candidate = _make_candidate(note_id="lim-1", note_type="note")
+
+    with patch("km_exporter.writer.extract_entities", return_value=[]) as mock_extract:
+        write_notes(tmp_path, "notes", [candidate], state, manifest_path, max_entities=3)
+
+    mock_extract.assert_called_once_with(candidate.title, candidate.body, limit=3)

@@ -35,6 +35,7 @@ def run_once(settings: Settings) -> dict:
     written = write_notes(
         settings.vault_path, settings.notes_dir, candidates, state,
         settings.manifest_path, graph=graph,
+        max_entities=settings.max_entities_per_note,
     )
     if graph:
         try:

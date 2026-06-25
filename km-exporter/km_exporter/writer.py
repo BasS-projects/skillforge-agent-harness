@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
@@ -12,6 +13,8 @@ from .extractor import NoteCandidate, iso_from_timestamp
 
 if TYPE_CHECKING:
     from .graph import GraphStore
+
+log = logging.getLogger(__name__)
 
 
 def load_state(path: Path) -> dict:
@@ -41,6 +44,7 @@ def write_notes(
     state: dict,
     manifest_path: Path,
     graph: GraphStore | None = None,
+    max_entities: int = 8,
 ) -> list[Path]:
     processed = set(state.get("processed_note_ids", []))
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
@@ -54,10 +58,10 @@ def write_notes(
             out_dir = vault_path / notes_dir / subfolder
             out_dir.mkdir(parents=True, exist_ok=True)
             out_path = out_dir / f"{_slug(candidate.title)}-{candidate.note_id}.md"
-            out_path.write_text(
-                render_note(candidate, graph=graph, path=str(out_path)),
-                encoding="utf-8",
-            )
+
+            entities = extract_entities(candidate.title, candidate.body, limit=max_entities)
+            content = render_note(candidate, entities=entities)
+            out_path.write_text(content, encoding="utf-8")
             written.append(out_path)
             processed.add(candidate.note_id)
             manifest.write(json.dumps({
@@ -66,6 +70,29 @@ def write_notes(
                 "written_at": datetime.now(timezone.utc).isoformat(),
                 "candidate": asdict(candidate),
             }, sort_keys=True) + "\n")
+
+            # best-effort graph upsert (after successful write)
+            if graph is not None:
+                try:
+                    freshness = compute_freshness(candidate)
+                    graph.upsert_note(
+                        note_id=candidate.note_id,
+                        title=candidate.title,
+                        note_type=candidate.note_type,
+                        path=str(out_path),
+                        source_chat_id=candidate.source_chat_id,
+                        source_type=candidate.source_type,
+                        confidence=freshness["confidence"] if freshness else None,
+                        checked_at=candidate.checked_at if freshness else None,
+                        expires_at=freshness["expires_at"] if freshness else None,
+                        entities=entities,
+                        body=candidate.body,
+                    )
+                except Exception as exc:
+                    log.warning(
+                        "graph: upsert_note failed for %s (%s); continuing",
+                        candidate.note_id, exc,
+                    )
 
     state["processed_note_ids"] = sorted(processed)
     return written
@@ -87,8 +114,7 @@ def compute_freshness(candidate: NoteCandidate) -> dict | None:
 
 def render_note(
     candidate: NoteCandidate,
-    graph: GraphStore | None = None,
-    path: str = "",
+    entities=None,
 ) -> str:
     tags = ", ".join(f'"{tag}"' for tag in candidate.tags)
     created = iso_from_timestamp(candidate.source_created_at)
@@ -113,22 +139,8 @@ def render_note(
         ]
     frontmatter += ["---", ""]
 
-    # Entity extraction and optional graph registration
-    entities = extract_entities(candidate.title, candidate.body)
-    if graph is not None:
-        graph.upsert_note(
-            note_id=candidate.note_id,
-            title=candidate.title,
-            note_type=candidate.note_type,
-            path=path,
-            source_chat_id=candidate.source_chat_id,
-            source_type=candidate.source_type,
-            confidence=freshness["confidence"] if freshness else None,
-            checked_at=candidate.checked_at,
-            expires_at=freshness["expires_at"] if freshness else None,
-            entities=entities,
-            body=candidate.body,
-        )
+    if entities is None:
+        entities = extract_entities(candidate.title, candidate.body)
 
     body = [
         f"# {candidate.title}",
