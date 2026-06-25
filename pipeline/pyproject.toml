@@ -7,7 +7,7 @@ dependencies = [
     "httpx==0.27.2",
     "pydantic==2.9.2",
     "pypdf>=4.0",
-    "trafilatura>=1.6",
+    "trafilatura>=2.1.0",
     "uvicorn[standard]==0.32.0",
 ]
 
@@ -24,6 +24,6 @@ dev = [
     "pypdf>=4.0",
     "pytest>=8",
     "pytest-asyncio>=0.23",
-    "trafilatura>=1.6",
+    "trafilatura>=2.1.0",
     "uvicorn[standard]==0.32.0",
 ]
