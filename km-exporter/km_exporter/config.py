@@ -28,6 +28,9 @@ class Settings:
     skill_pending_dir: str
     skill_min_notes: int
     skill_min_score: int
+    graph_enabled: bool
+    graph_db_path: Path
+    max_entities_per_note: int
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -46,4 +49,7 @@ class Settings:
             skill_pending_dir=os.getenv("KM_SKILL_PENDING_DIR", "skills-pending-review"),
             skill_min_notes=int(os.getenv("KM_SKILL_MIN_NOTES", "3")),
             skill_min_score=int(os.getenv("KM_SKILL_MIN_SCORE", "3")),
+            graph_enabled=_bool_env("KM_GRAPH_ENABLED", default=True),
+            graph_db_path=Path(os.getenv("KM_GRAPH_DB_PATH", "/state/skillforge-graph.db")),
+            max_entities_per_note=int(os.getenv("KM_MAX_ENTITIES_PER_NOTE", "8")),
         )

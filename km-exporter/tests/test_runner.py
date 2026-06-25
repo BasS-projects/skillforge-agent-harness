@@ -28,6 +28,9 @@ def mock_settings(tmp_path: Path) -> Settings:
         skill_pending_dir="skills-pending",
         skill_min_notes=2,
         skill_min_score=3,
+        graph_enabled=True,
+        graph_db_path=tmp_path / "graph.db",
+        max_entities_per_note=8,
     )
 
 
@@ -66,6 +69,9 @@ def test_run_once_with_skill_suggest_disabled(tmp_path: Path) -> None:
         skill_pending_dir="skills-pending",
         skill_min_notes=2,
         skill_min_score=3,
+        graph_enabled=True,
+        graph_db_path=tmp_path / "graph.db",
+        max_entities_per_note=8,
     )
     settings.vault_path.mkdir(parents=True, exist_ok=True)
     (settings.vault_path / settings.notes_dir).mkdir(parents=True, exist_ok=True)
@@ -184,3 +190,95 @@ def test_run_once_suggestion_positive_path(mock_settings: Settings) -> None:
         assert pending_dir.exists()
         skill_files = list(pending_dir.glob("*.md"))
         assert len(skill_files) > 0
+
+
+def test_run_once_graph_disabled_not_opened(tmp_path: Path) -> None:
+    """When graph_enabled=False, GraphStore is not opened."""
+    settings = Settings(
+        openwebui_base_url="http://localhost:8080",
+        openwebui_api_key="test-key",
+        openwebui_knowledge_id="",
+        vault_path=tmp_path / "vault",
+        notes_dir="notes",
+        state_path=tmp_path / "state.json",
+        manifest_path=tmp_path / "manifest.jsonl",
+        interval_seconds=900,
+        run_once=True,
+        max_notes_per_run=50,
+        skill_suggest_enabled=False,
+        skill_pending_dir="skills-pending",
+        skill_min_notes=2,
+        skill_min_score=3,
+        graph_enabled=False,
+        graph_db_path=tmp_path / "graph.db",
+        max_entities_per_note=8,
+    )
+    settings.vault_path.mkdir(parents=True, exist_ok=True)
+    (settings.vault_path / settings.notes_dir).mkdir(parents=True, exist_ok=True)
+
+    with patch("km_exporter.runner.OpenWebUIClient") as mock_client_class:
+        mock_client = MagicMock()
+        mock_client_class.return_value = mock_client
+        mock_client.export_chats.return_value = {"chats": []}
+
+        with patch("km_exporter.graph.GraphStore") as mock_graph_store_class:
+            result = run_once(settings)
+
+            # GraphStore should never be instantiated
+            mock_graph_store_class.assert_not_called()
+            assert result["written_count"] == 0
+
+
+def test_run_once_graph_enabled_passed_to_write_notes(mock_settings: Settings) -> None:
+    """When graph_enabled=True, write_notes receives graph kwarg."""
+    mock_settings.vault_path.mkdir(parents=True, exist_ok=True)
+    (mock_settings.vault_path / mock_settings.notes_dir).mkdir(parents=True, exist_ok=True)
+
+    with patch("km_exporter.runner.OpenWebUIClient") as mock_client_class:
+        mock_client = MagicMock()
+        mock_client_class.return_value = mock_client
+        mock_client.export_chats.return_value = {"chats": []}
+
+        with patch("km_exporter.graph.GraphStore") as mock_graph_store_class:
+            mock_graph = MagicMock()
+            mock_graph_store_class.return_value = mock_graph
+
+            with patch("km_exporter.runner.write_notes") as mock_write_notes:
+                mock_write_notes.return_value = []
+
+                result = run_once(mock_settings)
+
+                # Verify write_notes was called with graph kwarg
+                mock_write_notes.assert_called_once()
+                call_kwargs = mock_write_notes.call_args[1]
+                assert "graph" in call_kwargs
+                assert call_kwargs["graph"] is mock_graph
+
+                # Verify graph.close() was called
+                mock_graph.close.assert_called_once()
+
+
+def test_run_once_graph_exception_logged_not_raised(mock_settings: Settings) -> None:
+    """When GraphStore raises an exception, it is logged and run_once continues."""
+    mock_settings.vault_path.mkdir(parents=True, exist_ok=True)
+    (mock_settings.vault_path / mock_settings.notes_dir).mkdir(parents=True, exist_ok=True)
+
+    with patch("km_exporter.runner.OpenWebUIClient") as mock_client_class:
+        mock_client = MagicMock()
+        mock_client_class.return_value = mock_client
+        mock_client.export_chats.return_value = {"chats": []}
+
+        with patch("km_exporter.graph.GraphStore") as mock_graph_store_class:
+            mock_graph_store_class.side_effect = RuntimeError("Graph open failed")
+
+            with patch("km_exporter.runner.write_notes") as mock_write_notes:
+                mock_write_notes.return_value = []
+
+                # Should not raise
+                result = run_once(mock_settings)
+
+                # Verify write_notes was called with graph=None
+                mock_write_notes.assert_called_once()
+                call_kwargs = mock_write_notes.call_args[1]
+                assert "graph" in call_kwargs
+                assert call_kwargs["graph"] is None
