@@ -6,18 +6,20 @@ on the inbound side, calls LiteLLM directly on the outbound side.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import hmac
 import logging
 import os
 import re
 import time
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, AsyncIterator
 
 import httpx
 from fastapi import FastAPI, Header, HTTPException, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 import link_reader
 import search_rag
@@ -403,6 +405,25 @@ def attach_source_ledger(answer: str, urls: list[str]) -> str:
     return answer + "\n\n" + block
 
 
+@dataclass
+class PrepContext:
+    """All fields produced during request preparation; shared by JSON and streaming paths."""
+    messages: list[dict[str, Any]]
+    system_prompt: str
+    skills: list[str]
+    classifier_label: str | None
+    will_delegate_feynman: bool
+    feynman_base: str
+    retrieval_bundle: Any               # search_rag.RetrievalBundle | None
+    direct_url_results: list            # list[link_reader.SourceResult]
+    auto_compacted_note: str
+    tokens_in: int
+    user_msg_stripped: str
+    verifier_enabled: bool
+    requested_model: str
+    sources_text: str                   # final merged context text (web + vault); guards ledger logic
+
+
 # --- Context sizing + compaction --------------------------------------------
 
 def _msg_text(msg: dict[str, Any]) -> str:
@@ -524,6 +545,255 @@ async def call_feynman_sidecar(
     return None
 
 
+async def _fetch_urls(client: "httpx.AsyncClient", user_msg_stripped: str) -> list:
+    try:
+        results = await link_reader.fetch_sources(client, user_msg_stripped)
+        n_ok = sum(1 for r in results if r.ok)
+        log.info("link_reader: fetched %d sources (n_ok=%d)", len(results), n_ok)
+        return results
+    except Exception as exc:
+        log.warning("link_reader: fetch failed (%s); continuing without sources", exc)
+        return []
+
+
+async def _fetch_vault(client: "httpx.AsyncClient", user_msg_stripped: str) -> list:
+    try:
+        results = await vault_rag.query_vault(client, user_msg_stripped)
+        if results:
+            log.info("vault_rag: %d results", len(results))
+        return results
+    except Exception as exc:
+        log.warning("vault_rag: failed (%s); continuing without vault sources", exc)
+        return []
+
+
+async def run_prep(
+    payload: dict[str, Any],
+    messages: list[dict[str, Any]],
+    user_msg_full: str,
+    verifier_enabled: bool,
+    requested_model: str,
+    tokens_in: int,
+    client: "httpx.AsyncClient",
+) -> AsyncIterator[tuple[str, Any]]:
+    """Async generator that drives all pre-LLM stages.
+
+    Yields ``("status", "<text>")`` before each major stage so callers can
+    surface progress to the user (streaming path, PR 2).  Yields exactly one
+    ``("ready", PrepContext)`` when all prep work is complete.
+    """
+    # Stage: auto-compact
+    yield ("status", "Compacting context…")
+    auto_compacted_note = ""
+    if tokens_in > COMPACT_THRESHOLD_TOKENS and len(messages) > COMPACT_RECENT_TURNS + 1:
+        non_system = [m for m in messages if m.get("role") != "system"]
+        dropped = len(non_system) - COMPACT_RECENT_TURNS
+        summary = await summarize_for_compact(non_system[:-COMPACT_RECENT_TURNS], client)
+        messages = rewrite_with_summary(messages, summary, COMPACT_RECENT_TURNS)
+        auto_compacted_note = f" · 🧹 auto-compacted {dropped} turns"
+        log.info("auto-compacted %d turns (input was %d tokens)", dropped, tokens_in)
+
+    # Stage: skill resolution
+    yield ("status", "Resolving skill…")
+    native_skills = find_native_skill_markers(messages)
+    if native_skills:
+        messages = strip_native_skill_messages(messages)
+        user_msg_full = last_user_message(messages)
+
+    prefix_skills, user_msg_stripped = parse_skill_prefixes(user_msg_full)
+    if prefix_skills:
+        skills = prefix_skills
+        classifier_label = None
+        prefix_text = user_msg_full[: len(user_msg_full) - len(user_msg_stripped)]
+        messages = strip_messages_prefix(messages, prefix_text)
+    elif native_skills:
+        skills = native_skills
+        classifier_label = None
+    else:
+        skills = await classify_intent(user_msg_stripped, client)
+        classifier_label = ",".join(skills)
+
+    system_prompt = compose_system_prompt(skills)
+    sources_text = ""
+    retrieval_bundle = None
+
+    feynman_base = os.environ.get("FEYNMAN_API_BASE", "")
+    will_delegate_feynman = will_delegate_to_feynman(skills, feynman_base)
+
+    # Stage: link reader + vault RAG in parallel (both independent of each other)
+    direct_url_results: list = []
+    vault_results: list = []
+
+    if not will_delegate_feynman:
+        run_link = link_reader.LINK_READER_ENABLED
+        run_vault = vault_rag.VAULT_RAG_ENABLED
+
+        if run_link or run_vault:
+            yield ("status", "Reading sources…")
+
+        coros = []
+        if run_link:
+            coros.append(_fetch_urls(client, user_msg_stripped))
+        if run_vault:
+            coros.append(_fetch_vault(client, user_msg_stripped))
+
+        if coros:
+            gathered = await asyncio.gather(*coros, return_exceptions=True)
+            idx = 0
+            if run_link:
+                r = gathered[idx]; idx += 1
+                direct_url_results = r if isinstance(r, list) else []
+            if run_vault:
+                r = gathered[idx]; idx += 1
+                vault_results = r if isinstance(r, list) else []
+
+    # Stage: search/RAG (needs skills + direct_url_results from above)
+    if search_rag.SEARCH_RAG_ENABLED and not will_delegate_feynman:
+        yield ("status", "Searching the web…")
+        try:
+            retrieval_bundle = await search_rag.retrieve_for_message(
+                client, user_msg_stripped, skills, direct_url_results,
+            )
+            if retrieval_bundle.context_text:
+                sources_text = retrieval_bundle.context_text
+                log.info(
+                    "search_rag: search=%s reranker=%s sources=%d stats=%s",
+                    retrieval_bundle.search_used,
+                    retrieval_bundle.reranker_status,
+                    retrieval_bundle.sources_count,
+                    retrieval_bundle.stats,
+                )
+        except Exception as exc:
+            log.warning("search_rag: failed (%s); falling back to direct sources", exc)
+
+    # Merge vault and web results into sources_text
+    if not sources_text and direct_url_results:
+        sources_text = format_retrieved_sources(direct_url_results)
+
+    if vault_results:
+        vault_text = "\n\n".join(vault_results)
+        sources_text = vault_text + ("\n\n" + sources_text if sources_text else "")
+
+    if sources_text:
+        messages = [{"role": "user", "content": sources_text}, *messages]
+
+    yield ("ready", PrepContext(
+        messages=messages,
+        system_prompt=system_prompt,
+        skills=skills,
+        classifier_label=classifier_label,
+        will_delegate_feynman=will_delegate_feynman,
+        feynman_base=feynman_base,
+        retrieval_bundle=retrieval_bundle,
+        direct_url_results=direct_url_results,
+        auto_compacted_note=auto_compacted_note,
+        tokens_in=tokens_in,
+        user_msg_stripped=user_msg_stripped,
+        verifier_enabled=verifier_enabled,
+        requested_model=requested_model,
+        sources_text=sources_text,
+    ))
+
+
+# --- SSE helpers ------------------------------------------------------------
+
+def _sse_chunk(
+    chunk_id: str,
+    model: str,
+    content: str | None = None,
+    role: str | None = None,
+    finish_reason: str | None = None,
+) -> str:
+    delta: dict[str, Any] = {}
+    if role is not None:
+        delta["role"] = role
+    if content is not None:
+        delta["content"] = content
+    choice: dict[str, Any] = {"index": 0, "delta": delta}
+    if finish_reason is not None:
+        choice["finish_reason"] = finish_reason
+    payload = {
+        "id": chunk_id,
+        "object": "chat.completion.chunk",
+        "created": int(time.time()),
+        "model": model,
+        "choices": [choice],
+    }
+    return f"data: {json.dumps(payload)}\n\n"
+
+
+def _indicator_chunk(chunk_id: str, model: str, text: str) -> str:
+    """Thinking indicator — goes in reasoning_content so OpenWebUI renders it as
+    a collapsible 'Thinking...' panel, not as visible message content."""
+    delta = {"reasoning_content": text}
+    payload = {
+        "id": chunk_id,
+        "object": "chat.completion.chunk",
+        "created": int(time.time()),
+        "model": model,
+        "choices": [{"index": 0, "delta": delta}],
+    }
+    return f"data: {json.dumps(payload)}\n\n"
+
+
+async def _sse_from_text(chunk_id: str, model: str, text: str) -> AsyncIterator[str]:
+    """Wrap a complete text blob as SSE chunks (for compact path)."""
+    yield _sse_chunk(chunk_id, model, role="assistant")
+    # Emit in ~200-char pieces so the browser renders progressively
+    for i in range(0, len(text), 200):
+        yield _sse_chunk(chunk_id, model, content=text[i : i + 200])
+    yield _sse_chunk(chunk_id, model, finish_reason="stop")
+    yield "data: [DONE]\n\n"
+
+
+async def _stream_assistant(
+    requested_model: str,
+    messages: list[dict[str, Any]],
+    system_prompt: str,
+    client: httpx.AsyncClient,
+    chunk_id: str,
+    model_label: str,
+) -> AsyncIterator[str]:
+    """Stream tokens from LiteLLM assistant. Yields SSE chunks + buffers full text.
+
+    Yields: SSE chunks (str). Last yield is the special sentinel ("__buffer__", full_text).
+    Caller must handle the sentinel to get the buffered answer.
+    Does NOT emit finish_reason or [DONE] — the caller owns that.
+    """
+    buffer: list[str] = []
+
+    async with client.stream(
+        "POST",
+        f"{LITELLM_BASE}/chat/completions",
+        headers={"Authorization": f"Bearer {LITELLM_KEY}"},
+        json={
+            "model": ASSISTANT_MODEL,
+            "messages": [{"role": "system", "content": system_prompt}, *messages],
+            "stream": True,
+        },
+        timeout=120.0,
+    ) as resp:
+        resp.raise_for_status()
+        yield _sse_chunk(chunk_id, model_label, role="assistant")
+        async for line in resp.aiter_lines():
+            if not line.startswith("data: "):
+                continue
+            data = line[6:]
+            if data == "[DONE]":
+                break
+            try:
+                obj = json.loads(data)
+                token = obj["choices"][0]["delta"].get("content") or ""
+                if token:
+                    buffer.append(token)
+                    yield _sse_chunk(chunk_id, model_label, content=token)
+            except (json.JSONDecodeError, KeyError, IndexError):
+                continue
+
+    # Sentinel: yield full buffered text for caller to use for ledger + verifier
+    yield json.dumps({"__buffer__": "".join(buffer)})
+
+
 # --- FastAPI app ------------------------------------------------------------
 
 app = FastAPI(title="pipeline", version="1.0.0")
@@ -585,8 +855,122 @@ async def list_models() -> dict[str, Any]:
     }
 
 
-@app.post("/v1/chat/completions")
-async def chat_completions(request: Request) -> JSONResponse:
+async def _chat_completions_stream(
+    payload: dict[str, Any],
+    messages: list[dict[str, Any]],
+    user_msg_full: str,
+    verifier_enabled: bool,
+    requested_model: str,
+    tokens_in: int,
+    t0: float,
+) -> AsyncIterator[str]:
+    chunk_id = f"chatcmpl-pipeline-{int(time.time() * 1000)}"
+    model_label = requested_model
+    answer_buffer = ""
+
+    try:
+        async with httpx.AsyncClient() as client:
+            prep_ctx: PrepContext | None = None
+
+            # Run prep stages, emit status indicators
+            async for kind, value in run_prep(
+                payload, messages, user_msg_full, verifier_enabled, requested_model, tokens_in, client
+            ):
+                if kind == "status":
+                    yield _indicator_chunk(chunk_id, model_label, value)
+                elif kind == "ready":
+                    prep_ctx = value
+
+            assert prep_ctx is not None
+
+            # Assistant call — Feynman and Hermes paths emit content chunks only;
+            # the shared tail below emits the single stop + [DONE] terminator.
+            if prep_ctx.will_delegate_feynman:
+                log.info("delegating deep-research to feynman sidecar (stream)")
+                feynman_answer = await call_feynman_sidecar(
+                    client, prep_ctx.feynman_base, prep_ctx.user_msg_stripped, FEYNMAN_TIMEOUT_SECONDS,
+                )
+                feynman_text = feynman_answer or "(Feynman returned no result)"
+                answer_buffer = feynman_text
+                yield _sse_chunk(chunk_id, model_label, role="assistant")
+                for i in range(0, len(feynman_text), 200):
+                    yield _sse_chunk(chunk_id, model_label, content=feynman_text[i : i + 200])
+            elif requested_model == HERMES_MODEL:
+                hermes_answer = ""
+                try:
+                    hermes_answer = await call_assistant(
+                        prep_ctx.requested_model, prep_ctx.messages, prep_ctx.system_prompt, client
+                    )
+                except httpx.HTTPStatusError as exc:
+                    hermes_answer = f"(upstream error: {exc.response.status_code})"
+                answer_buffer = hermes_answer
+                yield _sse_chunk(chunk_id, model_label, role="assistant")
+                for i in range(0, len(hermes_answer), 200):
+                    yield _sse_chunk(chunk_id, model_label, content=hermes_answer[i : i + 200])
+            else:
+                # LiteLLM assistant — true token streaming
+                async for raw in _stream_assistant(
+                    requested_model, prep_ctx.messages, prep_ctx.system_prompt,
+                    client, chunk_id, model_label
+                ):
+                    # Detect buffer sentinel
+                    if raw.startswith('{"__buffer__":'):
+                        answer_buffer = json.loads(raw)["__buffer__"]
+                    else:
+                        yield raw
+
+            # Append ledger chunk (invisible HTML comment, captured by km-exporter)
+            used_urls: list[str] = []
+            if prep_ctx.retrieval_bundle is not None and prep_ctx.retrieval_bundle.selected_urls:
+                used_urls = prep_ctx.retrieval_bundle.selected_urls
+            elif prep_ctx.direct_url_results:
+                used_urls = [r.url for r in prep_ctx.direct_url_results if r.ok]
+            if used_urls and answer_buffer:
+                ledger = attach_source_ledger("", used_urls)[2:]  # strip leading "\n\n"
+                yield _sse_chunk(chunk_id, model_label, content=f"\n\n{ledger}")
+
+            # Verifier (off the critical path — runs after user is already reading the answer)
+            verdict: dict[str, Any] = {"pass": True, "problems": [], "required_fix": ""}
+            if prep_ctx.verifier_enabled and answer_buffer:
+                verdict = await run_verifier(prep_ctx.user_msg_stripped, answer_buffer, client)
+
+            # Footer chunk: verdict · token count · search info
+            verdict_tag = render_verdict_tag(prep_ctx.verifier_enabled, verdict)
+            search_tag = ""
+            if prep_ctx.retrieval_bundle is not None:
+                s_on = "on" if prep_ctx.retrieval_bundle.search_used else "off"
+                search_tag = (
+                    f" · search:{s_on}"
+                    f" · sources:{prep_ctx.retrieval_bundle.sources_count}"
+                    f" · reranker:{prep_ctx.retrieval_bundle.reranker_status}"
+                )
+            duration_ms = int((time.perf_counter() - t0) * 1000)
+            auto_note = prep_ctx.auto_compacted_note
+            footer_text = f"{verdict_tag} · 📊 {format_token_count(prep_ctx.tokens_in)}{search_tag}{auto_note}"
+            yield _indicator_chunk(chunk_id, model_label, footer_text)
+
+            # Stop + DONE
+            yield _sse_chunk(chunk_id, model_label, finish_reason="stop")
+            yield "data: [DONE]\n\n"
+
+            log.info(
+                "stream: skills=%s classifier=%s verifier=%s approx_in=%d duration_ms=%d",
+                ",".join(prep_ctx.skills),
+                prep_ctx.classifier_label,
+                verdict.get("pass"),
+                prep_ctx.tokens_in,
+                duration_ms,
+            )
+
+    except Exception as exc:
+        log.error("stream generator failed: %s", exc, exc_info=True)
+        yield _sse_chunk(chunk_id, model_label, content=f"\n\n*(pipeline error: {exc})*")
+        yield _sse_chunk(chunk_id, model_label, finish_reason="stop")
+        yield "data: [DONE]\n\n"
+
+
+@app.post("/v1/chat/completions", response_model=None)
+async def chat_completions(request: Request) -> Response:
     # Auth: same key OpenWebUI uses to talk to LiteLLM
     auth = request.headers.get("authorization", "")
     if not _authorized_bearer(auth, PIPELINE_KEY):
@@ -619,6 +1003,7 @@ async def chat_completions(request: Request) -> JSONResponse:
     verifier_enabled = read_verifier_toggle(payload)
     t0 = time.perf_counter()
     tokens_in = approx_tokens(messages)
+    want_stream = bool(payload.get("stream"))
 
     # --- /compact: short-circuit, return summary as the assistant reply ---
     if is_compact_command(user_msg_full):
@@ -642,141 +1027,88 @@ async def chat_completions(request: Request) -> JSONResponse:
             ],
             "usage": {"prompt_tokens": tokens_in, "completion_tokens": 0, "total_tokens": tokens_in},
         }
+        if want_stream:
+            compact_text = summary
+            tag_text = f"\n\n---\n*{tag}*"
+
+            async def _compact_gen() -> AsyncIterator[str]:
+                cid = f"chatcmpl-pipeline-{int(time.time() * 1000)}"
+                async for chunk in _sse_from_text(cid, ASSISTANT_MODEL, compact_text + tag_text):
+                    yield chunk
+
+            return StreamingResponse(
+                _compact_gen(),
+                media_type="text/event-stream",
+                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            )
         response_payload = attach_verdict_tag(response_payload, tag)
         return JSONResponse(response_payload)
 
     # --- Normal flow: auto-compact, skill, assistant, verifier ---
-    auto_compacted_note = ""
+    if want_stream:
+        return StreamingResponse(
+            _chat_completions_stream(
+                payload, messages, user_msg_full, verifier_enabled, requested_model, tokens_in, t0
+            ),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
     async with httpx.AsyncClient() as client:
-        # Auto-compact if input is too large
-        if tokens_in > COMPACT_THRESHOLD_TOKENS and len(messages) > COMPACT_RECENT_TURNS + 1:
-            non_system = [m for m in messages if m.get("role") != "system"]
-            dropped = len(non_system) - COMPACT_RECENT_TURNS
-            summary = await summarize_for_compact(non_system[:-COMPACT_RECENT_TURNS], client)
-            messages = rewrite_with_summary(messages, summary, COMPACT_RECENT_TURNS)
-            auto_compacted_note = f" · 🧹 auto-compacted {dropped} turns"
-            log.info("auto-compacted %d turns (input was %d tokens)", dropped, tokens_in)
-
-        # Resolve skill
-        native_skills = find_native_skill_markers(messages)
-        if native_skills:
-            messages = strip_native_skill_messages(messages)
-            user_msg_full = last_user_message(messages)
-
-        prefix_skills, user_msg_stripped = parse_skill_prefixes(user_msg_full)
-        if prefix_skills:
-            skills = prefix_skills
-            classifier_label = None
-            prefix_text = user_msg_full[: len(user_msg_full) - len(user_msg_stripped)]
-            messages = strip_messages_prefix(messages, prefix_text)
-        elif native_skills:
-            skills = native_skills
-            classifier_label = None
-        else:
-            skills = await classify_intent(user_msg_stripped, client)
-            classifier_label = ",".join(skills)
-
-        # Assistant call
-        system_prompt = compose_system_prompt(skills)
-        sources_text = ""
-        retrieval_bundle = None
-
-        feynman_base = os.environ.get("FEYNMAN_API_BASE", "")
-        will_delegate_feynman = will_delegate_to_feynman(skills, feynman_base)
-
-        # Direct URL reading (skipped when delegating to Feynman — sidecar gets topic only)
-        direct_url_results = []
-        if link_reader.LINK_READER_ENABLED and not will_delegate_feynman:
-            try:
-                direct_url_results = await link_reader.fetch_sources(client, user_msg_stripped)
-                n_ok = sum(1 for r in direct_url_results if r.ok)
-                log.info("link_reader: fetched %d sources (n_ok=%d)", len(direct_url_results), n_ok)
-            except Exception as exc:
-                log.warning("link_reader: fetch failed (%s); continuing without sources", exc)
-
-        # Pipeline-owned search/RAG (skipped when delegating to Feynman)
-        if search_rag.SEARCH_RAG_ENABLED and not will_delegate_feynman:
-            try:
-                retrieval_bundle = await search_rag.retrieve_for_message(
-                    client, user_msg_stripped, skills, direct_url_results,
-                )
-                if retrieval_bundle.context_text:
-                    sources_text = retrieval_bundle.context_text
-                    log.info(
-                        "search_rag: search=%s reranker=%s sources=%d stats=%s",
-                        retrieval_bundle.search_used,
-                        retrieval_bundle.reranker_status,
-                        retrieval_bundle.sources_count,
-                        retrieval_bundle.stats,
-                    )
-            except Exception as exc:
-                log.warning("search_rag: failed (%s); falling back to direct sources", exc)
-
-        # Fallback: if search_rag didn't produce context, use direct URL sources
-        if not sources_text and direct_url_results:
-            sources_text = format_retrieved_sources(direct_url_results)
-
-        # Vault RAG — query second brain alongside web search (skipped when delegating to Feynman)
-        if vault_rag.VAULT_RAG_ENABLED and not will_delegate_feynman:
-            try:
-                vault_results = await vault_rag.query_vault(client, user_msg_stripped)
-                if vault_results:
-                    vault_text = "\n\n".join(vault_results)
-                    sources_text = vault_text + ("\n\n" + sources_text if sources_text else "")
-                    log.info("vault_rag: %d results", len(vault_results))
-            except Exception as exc:
-                log.warning("vault_rag: failed (%s); continuing without vault sources", exc)
-
-        if sources_text:
-            messages = [{"role": "user", "content": sources_text}, *messages]
+        prep_ctx: PrepContext | None = None
+        async for kind, value in run_prep(
+            payload, messages, user_msg_full, verifier_enabled, requested_model, tokens_in, client
+        ):
+            if kind == "ready":
+                prep_ctx = value
+        assert prep_ctx is not None
 
         answer = None
-        if will_delegate_feynman:
+        if prep_ctx.will_delegate_feynman:
             log.info("delegating deep-research to feynman sidecar")
             answer = await call_feynman_sidecar(
-                client,
-                feynman_base,
-                user_msg_stripped,
-                FEYNMAN_TIMEOUT_SECONDS,
+                client, prep_ctx.feynman_base, prep_ctx.user_msg_stripped, FEYNMAN_TIMEOUT_SECONDS,
             )
 
         if not answer:
             try:
-                answer = await call_assistant(requested_model, messages, system_prompt, client)
+                answer = await call_assistant(
+                    prep_ctx.requested_model, prep_ctx.messages, prep_ctx.system_prompt, client
+                )
             except httpx.HTTPStatusError as exc:
                 log.error("assistant call failed: %s %s", exc.response.status_code, exc.response.text[:200])
                 raise HTTPException(status_code=502, detail="upstream assistant error") from exc
 
         # Verifier
         verdict = {"pass": True, "problems": [], "required_fix": ""}
-        if verifier_enabled:
-            verdict = await run_verifier(user_msg_stripped, answer, client)
+        if prep_ctx.verifier_enabled:
+            verdict = await run_verifier(prep_ctx.user_msg_stripped, answer, client)
 
     # Append source ledger to grounded turns
-    if sources_text and answer:
+    if prep_ctx.sources_text and answer:
         used_urls: list[str] = []
-        if retrieval_bundle is not None and retrieval_bundle.selected_urls:
-            used_urls = retrieval_bundle.selected_urls
-        elif direct_url_results:
-            used_urls = [r.url for r in direct_url_results if r.ok]
+        if prep_ctx.retrieval_bundle is not None and prep_ctx.retrieval_bundle.selected_urls:
+            used_urls = prep_ctx.retrieval_bundle.selected_urls
+        elif prep_ctx.direct_url_results:
+            used_urls = [r.url for r in prep_ctx.direct_url_results if r.ok]
         if used_urls:
             answer = attach_source_ledger(answer, used_urls)
 
     # Tag: verdict · token count · auto-compact note
-    verdict_tag = render_verdict_tag(verifier_enabled, verdict)
+    verdict_tag = render_verdict_tag(prep_ctx.verifier_enabled, verdict)
     search_tag = ""
-    if retrieval_bundle is not None:
-        s_on = "on" if retrieval_bundle.search_used else "off"
-        search_tag = f" · search:{s_on} · sources:{retrieval_bundle.sources_count} · reranker:{retrieval_bundle.reranker_status}"
-    tag = f"{verdict_tag} · 📊 {format_token_count(tokens_in)}{search_tag}{auto_compacted_note}"
+    if prep_ctx.retrieval_bundle is not None:
+        s_on = "on" if prep_ctx.retrieval_bundle.search_used else "off"
+        search_tag = f" · search:{s_on} · sources:{prep_ctx.retrieval_bundle.sources_count} · reranker:{prep_ctx.retrieval_bundle.reranker_status}"
+    tag = f"{verdict_tag} · 📊 {format_token_count(prep_ctx.tokens_in)}{search_tag}{prep_ctx.auto_compacted_note}"
     duration_ms = int((time.perf_counter() - t0) * 1000)
     log.info(
         "skills=%s classifier=%s verifier=%s verifier_enabled=%s approx_in=%d duration_ms=%d tag=%s",
-        ",".join(skills),
-        classifier_label,
+        ",".join(prep_ctx.skills),
+        prep_ctx.classifier_label,
         verdict.get("pass"),
-        verifier_enabled,
-        tokens_in,
+        prep_ctx.verifier_enabled,
+        prep_ctx.tokens_in,
         duration_ms,
         tag,
     )
