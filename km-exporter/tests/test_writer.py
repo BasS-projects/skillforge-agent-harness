@@ -76,6 +76,18 @@ def test_render_note_no_checked_at_omits_freshness_block() -> None:
     assert "confidence:" not in content
 
 
+def test_compute_freshness_malformed_checked_at_returns_none() -> None:
+    # Passes the extractor's loose "20…T" gate but is not ISO-parsable.
+    candidate = _make_candidate(checked_at="20XT-bogus", ttl_days=14)
+    assert compute_freshness(candidate) is None
+
+
+def test_render_note_malformed_checked_at_does_not_crash() -> None:
+    candidate = _make_candidate(checked_at="20XT-bogus", ttl_days=14)
+    content = render_note(candidate)  # must not raise
+    assert "expires_at:" not in content
+
+
 # --- _calc_status tests ---
 
 def test_calc_status_future_more_than_7_days_is_fresh() -> None:

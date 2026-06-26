@@ -266,3 +266,20 @@ PY
 - **Caching classifier labels per turn.** If the per-turn latency matters, cache the classifier label keyed on the user's last message.
 - **Per-skill backend routing.** Today all three LiteLLM aliases point at the same provider model. For real behavioral diff, point `classifier` and `verifier` at cheap models, `assistant` at the strong one.
 - **Real token counts.** `approx_tokens` is a `len // 4` heuristic, off by ~20% for non-English. LiteLLM returns `usage.prompt_tokens` from the upstream provider — switch to that once the per-turn cost matters.
+
+## Images / files (current behavior)
+
+- **Images are NOT interpreted.** The pipeline forwards multimodal `messages`
+  (OpenAI `content` arrays, incl. `image_url` parts) upstream unchanged, but the
+  assistant model (`LITELLM_ASSISTANT_MODEL`, e.g. `qwen3.6-35b-a3b`) is
+  text-only, so images are dropped/ignored by the provider.
+- **Pipeline helpers read text parts only.** `_msg_text` (and therefore the
+  search trigger, link reader, classifier, and compaction) extract only
+  `{"type": "text"}` parts. An image-only message looks empty to them — no
+  search, no routing.
+- **File uploads work as text.** OpenWebUI extracts uploaded-file text and injects
+  it into the message before the pipeline sees it, so file content arrives as
+  plain text and flows through normally.
+- **To add real vision later:** alias a vision-capable model in
+  `litellm/config.yaml`, route image-containing requests to it, and make the
+  text-extraction helpers tolerate image-only content.

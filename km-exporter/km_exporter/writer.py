@@ -106,7 +106,12 @@ def compute_freshness(candidate: NoteCandidate) -> dict | None:
     """
     if not candidate.checked_at:
         return None
-    expires_at = _calc_expires_at(candidate.checked_at, candidate.ttl_days or 14)
+    try:
+        expires_at = _calc_expires_at(candidate.checked_at, candidate.ttl_days or 14)
+    except ValueError:
+        # checked_at passed the extractor's loose gate but isn't ISO-parsable.
+        # Fail closed: write the note without freshness rather than crash it.
+        return None
     status = _calc_status(expires_at)
     confidence = _confidence_for_source_type(candidate.source_type)
     return {"expires_at": expires_at, "status": status, "confidence": confidence}
