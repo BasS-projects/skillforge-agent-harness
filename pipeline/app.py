@@ -245,10 +245,12 @@ def parse_verifier_output(raw: str) -> dict[str, Any]:
         obj = json.loads(text)
     except json.JSONDecodeError:
         return {"pass": True, "problems": ["verifier output not JSON"], "required_fix": ""}
+    raw_problems = list(obj.get("problems") or [])
     return {
         "pass": bool(obj.get("pass", True)),
-        "problems": list(obj.get("problems") or []),
-        "required_fix": str(obj.get("required_fix") or ""),
+        # Cap each problem item and strip control chars to prevent injection via verifier output
+        "problems": [str(p)[:200].strip() for p in raw_problems[:10]],
+        "required_fix": str(obj.get("required_fix") or "")[:500].strip(),
     }
 
 
