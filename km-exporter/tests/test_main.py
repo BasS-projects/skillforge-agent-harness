@@ -16,24 +16,29 @@ from km_exporter.__main__ import _graph_cmd, main
 def test_graph_rebuild_calls_rebuild_from_manifest(tmp_path) -> None:
     """CLI 'graph rebuild' should call rebuild_from_manifest with settings paths."""
     with patch("km_exporter.config.Settings") as mock_settings_class:
-        with patch("km_exporter.graph.rebuild_from_manifest") as mock_rebuild:
+        with patch("km_exporter.graph.rebuild_from_manifest") as mock_rebuild, \
+             patch("km_exporter.graph.write_graph_json") as mock_write_json:
             mock_settings = MagicMock()
             mock_settings.graph_db_path = "/tmp/graph.db"
             mock_settings.manifest_path = "/tmp/manifest.jsonl"
+            mock_settings.graph_json_path = "/tmp/graph.json"
             mock_settings_class.from_env.return_value = mock_settings
 
             _graph_cmd(["rebuild"])
 
             mock_rebuild.assert_called_once_with("/tmp/graph.db", "/tmp/manifest.jsonl")
+            mock_write_json.assert_called_once_with("/tmp/graph.db", "/tmp/graph.json")
 
 
 def test_graph_rebuild_no_args_calls_rebuild_from_manifest(tmp_path) -> None:
     """CLI 'graph' with no args defaults to rebuild."""
     with patch("km_exporter.config.Settings") as mock_settings_class:
-        with patch("km_exporter.graph.rebuild_from_manifest") as mock_rebuild:
+        with patch("km_exporter.graph.rebuild_from_manifest") as mock_rebuild, \
+             patch("km_exporter.graph.write_graph_json"):
             mock_settings = MagicMock()
             mock_settings.graph_db_path = "/tmp/graph.db"
             mock_settings.manifest_path = "/tmp/manifest.jsonl"
+            mock_settings.graph_json_path = "/tmp/graph.json"
             mock_settings_class.from_env.return_value = mock_settings
 
             _graph_cmd([])

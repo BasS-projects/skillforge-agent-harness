@@ -17,8 +17,11 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _PROMPTS_DIR = _REPO_ROOT / "prompts"
 os.environ.setdefault("PROMPTS_DIR", str(_PROMPTS_DIR))
 
+import httpx  # noqa: E402
+
 import app  # noqa: E402
 import link_reader  # noqa: E402
+import vault_rag  # noqa: E402
 
 
 # --- format_retrieved_sources ----------------------------------------------
@@ -215,3 +218,44 @@ def test_latest_user_has_image_detects_image_part() -> None:
 def test_latest_user_has_image_false_for_text() -> None:
     assert app.latest_user_has_image([{"role": "user", "content": "no image here"}]) is False
     assert app.latest_user_has_image([{"role": "user", "content": [{"type": "text", "text": "x"}]}]) is False
+
+
+async def test_run_prep_image_turn_skips_retrieval_and_verifier(monkeypatch) -> None:
+    """Regression: an image turn must skip vault/search/link retrieval AND
+    disable the verifier (it's text-only). Pins the exact behavior that broke
+    vision answers into 'no image provided'."""
+    # Make vault appear enabled so we can prove it is NOT queried on image turns.
+    monkeypatch.setattr(vault_rag, "VAULT_MULTI_USER", False)
+    monkeypatch.setattr(vault_rag, "VAULT_KNOWLEDGE_ID", "kb-test")
+
+    vault_hits: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "retrieval/query/collection" in url:
+            vault_hits.append(url)
+            return httpx.Response(200, json={"documents": [[]], "metadatas": [[]]})
+        # classifier / any chat-completions call -> a benign label
+        return httpx.Response(200, json={
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "general"}, "finish_reason": "stop"}],
+        })
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    messages = [{"role": "user", "content": [
+        {"type": "text", "text": "what is in this image"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+    ]}]
+    prep = None
+    async for kind, value in app.run_prep(
+        {"messages": messages}, list(messages), app.last_user_message(messages),
+        True, app.ASSISTANT_MODEL, app.approx_tokens(messages), client,
+    ):
+        if kind == "ready":
+            prep = value
+    await client.aclose()
+
+    assert prep is not None
+    assert prep.verifier_enabled is False          # verifier disabled on image turns
+    assert prep.sources_text == ""                 # no sources injected
+    assert prep.vault_titles == []                 # no vault citation
+    assert vault_hits == []                         # vault was never queried
