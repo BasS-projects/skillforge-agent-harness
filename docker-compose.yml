@@ -64,6 +64,11 @@ services:
       RERANKER_TOP_N: ${RERANKER_TOP_N:-8}
       FEYNMAN_API_BASE: ${FEYNMAN_API_BASE:-http://feynman:8000}
       FEYNMAN_TIMEOUT_SECONDS: ${FEYNMAN_TIMEOUT_SECONDS:-600}
+      # P1 Vault RAG — query second brain alongside web search
+      VAULT_OPENWEBUI_BASE_URL: ${VAULT_OPENWEBUI_BASE_URL:-http://openwebui:8080}
+      VAULT_OPENWEBUI_API_KEY: ${VAULT_OPENWEBUI_API_KEY:-}
+      VAULT_KNOWLEDGE_ID: ${VAULT_KNOWLEDGE_ID:-}
+      VAULT_MAX_RESULTS: ${VAULT_MAX_RESULTS:-3}
       PIPELINE_MAX_REQUEST_BYTES: ${PIPELINE_MAX_REQUEST_BYTES:-1048576}
       PIPELINE_MAX_MESSAGES: ${PIPELINE_MAX_MESSAGES:-100}
       PIPELINE_MAX_MESSAGE_CHARS: ${PIPELINE_MAX_MESSAGE_CHARS:-100000}
@@ -104,7 +109,7 @@ services:
       retries: 5
       start_period: 5s
     cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
+    cap_add: [SETUID, SETGID]
     restart: unless-stopped
 
   searxng:
@@ -239,6 +244,17 @@ services:
       KM_STATE_PATH: /state/km-exporter-state.json
       KM_MANIFEST_PATH: /state/km-exporter-manifest.jsonl
       KM_MAX_NOTES_PER_RUN: ${KM_MAX_NOTES_PER_RUN:-50}
+      # P2 Skill suggestion loop
+      KM_SKILL_SUGGEST_ENABLED: ${KM_SKILL_SUGGEST_ENABLED:-true}
+      KM_SKILL_PENDING_DIR: ${KM_SKILL_PENDING_DIR:-skills-pending-review}
+      KM_SKILL_MIN_NOTES: ${KM_SKILL_MIN_NOTES:-3}
+      KM_SKILL_MIN_SCORE: ${KM_SKILL_MIN_SCORE:-3}
+      # P3 Knowledge graph
+      KM_GRAPH_ENABLED: ${KM_GRAPH_ENABLED:-true}
+      KM_GRAPH_DB_PATH: ${KM_GRAPH_DB_PATH:-/state/skillforge-graph.db}
+      KM_MAX_ENTITIES_PER_NOTE: ${KM_MAX_ENTITIES_PER_NOTE:-8}
+      # P4 Governance — privacy control for Knowledge uploads
+      KM_NOTE_PRIVACY: ${KM_NOTE_PRIVACY:-public}
     volumes:
       - ${OBSIDIAN_VAULT_PATH:-./data/obsidian-vault}:/vault
       - km-exporter-state:/state
