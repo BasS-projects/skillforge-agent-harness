@@ -987,10 +987,32 @@ async def _chat_completions_stream(
                 ledger = attach_source_ledger("", used_urls)[2:]  # strip leading "\n\n"
                 yield _indicator_chunk(chunk_id, model_label, ledger)
 
-            # Verifier (off the critical path — runs after user is already reading the answer)
+            # Verifier + one correction pass (appended to stream if answer fails)
             verdict: dict[str, Any] = {"pass": True, "problems": [], "required_fix": ""}
             if prep_ctx.verifier_enabled and answer_buffer:
                 verdict = await run_verifier(prep_ctx.user_msg_stripped, answer_buffer, client)
+                if not verdict["pass"] and verdict.get("required_fix"):
+                    problems_text = "\n".join(f"- {p}" for p in verdict.get("problems", []))
+                    correction_messages = [
+                        *prep_ctx.messages,
+                        {"role": "assistant", "content": answer_buffer},
+                        {
+                            "role": "user",
+                            "content": (
+                                f"Your previous answer has problems:\n{problems_text}\n\n"
+                                f"Required fix: {verdict['required_fix']}\n\nPlease rewrite your answer correcting these issues."
+                            ),
+                        },
+                    ]
+                    try:
+                        corrected = await call_assistant(
+                            prep_ctx.requested_model, correction_messages, prep_ctx.system_prompt, client
+                        )
+                        yield _sse_chunk(chunk_id, model_label, content="\n\n---\n\n" + corrected)
+                        verdict = await run_verifier(prep_ctx.user_msg_stripped, corrected, client)
+                        log.info("stream correction pass: verdict=%s", verdict.get("pass"))
+                    except Exception as exc:
+                        log.warning("stream correction pass failed: %s", exc)
 
             # Footer chunk: verdict · token count · search info
             verdict_tag = render_verdict_tag(prep_ctx.verifier_enabled, verdict)
