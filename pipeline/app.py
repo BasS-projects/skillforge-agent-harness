@@ -235,6 +235,57 @@ def render_verdict_tag(verifier_enabled: bool, verdict: dict[str, Any]) -> str:
     return f"⚠️ unverified: {detail}"[:200]
 
 
+_VAULT_TITLE_RE = re.compile(r"^\[Vault: (.+?)\]")
+
+
+def vault_titles_from_results(vault_results: list[str]) -> list[str]:
+    """Pull the ``[Vault: <title>]`` titles out of formatted vault snippets."""
+    titles: list[str] = []
+    for snippet in vault_results:
+        m = _VAULT_TITLE_RE.match(snippet)
+        if m:
+            titles.append(m.group(1).strip())
+    return titles
+
+
+def render_vault_citation(vault_titles: list[str], max_len: int = 80) -> str:
+    """Footer fragment showing which vault notes were injected. Empty when none."""
+    if not vault_titles:
+        return ""
+    joined = "; ".join(vault_titles)
+    if len(joined) > max_len:
+        joined = joined[: max_len - 1].rstrip() + "…"
+    return f"📒 vault: {joined}"
+
+
+# Skill ids whose prompt was AI-generated (suggestion loop) or AI-authored
+# (Hermes). Mirrors the AI origin tags in openwebui/seed_skills.py — when an
+# AI-suggested draft is promoted into prompts/skills/, add its id here so the
+# provenance tag surfaces. Empty today: no AI skill has been promoted yet.
+AI_ORIGIN_SKILLS: frozenset[str] = frozenset()
+
+
+def read_skill_provenance_toggle(payload: dict[str, Any]) -> bool:
+    """Per-user toggle (mirrors read_verifier_toggle) for whether the AI-skill
+    provenance tag is shown. Defaults to enabled."""
+    user = payload.get("user") or {}
+    for container in (user, payload.get("metadata"), user.get("metadata")):
+        if isinstance(container, dict):
+            v = container.get("skill_provenance_enabled")
+            if isinstance(v, bool):
+                return v
+    return True
+
+
+def render_skill_provenance(skills: list[str], enabled: bool) -> str:
+    """Footer fragment marking that an AI-suggested/authored skill is active."""
+    if not enabled:
+        return ""
+    if any(s in AI_ORIGIN_SKILLS for s in skills):
+        return "🤖 ai-suggested skill"
+    return ""
+
+
 def parse_verifier_output(raw: str) -> dict[str, Any]:
     """Parse the JSON envelope from the verifier. Tolerate code-fenced output."""
     text = raw.strip()
@@ -425,6 +476,8 @@ class PrepContext:
     verifier_enabled: bool
     requested_model: str
     sources_text: str                   # final merged context text (web + vault); guards ledger logic
+    vault_titles: list[str]             # titles of vault notes injected this turn (for citation footer)
+    skill_provenance_enabled: bool      # per-user toggle for the AI-skill provenance tag
 
 
 # --- Context sizing + compaction --------------------------------------------
@@ -749,6 +802,8 @@ async def run_prep(
         verifier_enabled=verifier_enabled,
         requested_model=requested_model,
         sources_text=sources_text,
+        vault_titles=vault_titles_from_results(vault_results),
+        skill_provenance_enabled=read_skill_provenance_toggle(payload),
     ))
 
 
@@ -1027,7 +1082,15 @@ async def _chat_completions_stream(
                 )
             duration_ms = int((time.perf_counter() - t0) * 1000)
             auto_note = prep_ctx.auto_compacted_note
-            footer_text = f"{verdict_tag} · 📊 {format_token_count(prep_ctx.tokens_in)}{search_tag}{auto_note}"
+            extra_tags = "".join(
+                f" · {frag}"
+                for frag in (
+                    render_vault_citation(prep_ctx.vault_titles),
+                    render_skill_provenance(prep_ctx.skills, prep_ctx.skill_provenance_enabled),
+                )
+                if frag
+            )
+            footer_text = f"{verdict_tag} · 📊 {format_token_count(prep_ctx.tokens_in)}{search_tag}{auto_note}{extra_tags}"
             yield _indicator_chunk(chunk_id, model_label, footer_text)
 
             # Stop + DONE
@@ -1203,7 +1266,15 @@ async def chat_completions(request: Request) -> Response:
     if prep_ctx.retrieval_bundle is not None:
         s_on = "on" if prep_ctx.retrieval_bundle.search_used else "off"
         search_tag = f" · search:{s_on} · sources:{prep_ctx.retrieval_bundle.sources_count} · reranker:{prep_ctx.retrieval_bundle.reranker_status}"
-    tag = f"{verdict_tag} · 📊 {format_token_count(prep_ctx.tokens_in)}{search_tag}{prep_ctx.auto_compacted_note}"
+    extra_tags = "".join(
+        f" · {frag}"
+        for frag in (
+            render_vault_citation(prep_ctx.vault_titles),
+            render_skill_provenance(prep_ctx.skills, prep_ctx.skill_provenance_enabled),
+        )
+        if frag
+    )
+    tag = f"{verdict_tag} · 📊 {format_token_count(prep_ctx.tokens_in)}{search_tag}{prep_ctx.auto_compacted_note}{extra_tags}"
     duration_ms = int((time.perf_counter() - t0) * 1000)
     log.info(
         "skills=%s classifier=%s verifier=%s verifier_enabled=%s approx_in=%d duration_ms=%d tag=%s",
