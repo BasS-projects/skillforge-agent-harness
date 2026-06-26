@@ -456,35 +456,77 @@ def is_compact_command(text: str) -> bool:
     return bool(COMPACT_COMMAND_RE.match(text.strip()))
 
 
+_GARBLED_PATTERNS = re.compile(
+    "�"                          # Unicode replacement char
+    r"|Ã[\x80-\xbf]"                  # UTF-8 two-byte mojibake
+    r"|â€."                           # UTF-8 three-byte mojibake (curly quotes, em-dash)
+    r"|à[\xb8-\xb9]"                  # Thai mojibake (common pattern)
+    r"|[\x00-\x08\x0b-\x0c\x0e-\x1f]"  # control chars (excluding tab/newline)
+)
+
+def _is_garbled(text: str) -> bool:
+    if not text:
+        return False
+    matches = len(_GARBLED_PATTERNS.findall(text))
+    # Flag if more than 3 mojibake hits or >0.5% of chars are replacements
+    return matches > 3 or matches / max(len(text), 1) > 0.005
+
+
+def _detect_lang_hint(messages: list[dict[str, Any]]) -> str:
+    """Return a language instruction derived from recent user messages."""
+    for m in reversed(messages):
+        if m.get("role") != "user":
+            continue
+        text = _msg_text(m)
+        if not text:
+            continue
+        # Thai: U+0E00–U+0E7F
+        thai_ratio = sum(1 for c in text if "฀" <= c <= "๿") / max(len(text), 1)
+        if thai_ratio > 0.05:
+            return "Respond in Thai (ภาษาไทย)."
+        # CJK
+        cjk_ratio = sum(1 for c in text if "一" <= c <= "鿿") / max(len(text), 1)
+        if cjk_ratio > 0.05:
+            return "Respond in the same CJK language as the conversation."
+        # Default: ASCII/Latin dominant → no extra instruction
+        return ""
+    return ""
+
+
 async def summarize_for_compact(
     messages: list[dict[str, Any]], client: httpx.AsyncClient
 ) -> str:
-    """Ask the verifier alias to summarize the conversation. Uses verifier
-    because it's already a cheap JSON-friendly model loaded in LiteLLM."""
+    """Summarize the conversation for compaction.
+
+    First tries the verifier model (cheap). If the result is garbled or empty,
+    retries once with the assistant model (better multilingual support).
+    """
     transcript_lines: list[str] = []
     for m in messages:
         role = m.get("role", "")
         if role == "system":
-            continue  # don't summarize the system prompt back to itself
+            continue
         text = _msg_text(m).strip()
         if not text:
             continue
         transcript_lines.append(f"[{role}] {text}")
     transcript = "\n".join(transcript_lines) or "(empty)"
 
+    lang_hint = _detect_lang_hint(messages)
     system = (
         "You are a conversation compactor. Summarize the transcript below in <= "
         f"{COMPACT_MAX_SUMMARY_TOKENS // 2} words. Preserve: user identity facts "
         "(name, location, preferences), decisions made, open questions, code or "
         "file references, and any numbers. Drop pleasantries and repetition. "
-        "Return ONLY the summary, no preamble, no headings."
-    )
-    try:
+        f"Return ONLY the summary, no preamble, no headings. {lang_hint}"
+    ).strip()
+
+    async def _call(model: str) -> str:
         resp = await client.post(
             f"{LITELLM_BASE}/chat/completions",
             headers={"Authorization": f"Bearer {LITELLM_KEY}"},
             json={
-                "model": VERIFIER_MODEL,
+                "model": model,
                 "messages": [
                     {"role": "system", "content": system},
                     {"role": "user", "content": transcript},
@@ -497,6 +539,13 @@ async def summarize_for_compact(
         )
         resp.raise_for_status()
         return resp.json()["choices"][0]["message"]["content"].strip()
+
+    try:
+        summary = await _call(VERIFIER_MODEL)
+        if _is_garbled(summary):
+            log.warning("compact summary garbled from verifier model; retrying with assistant model")
+            summary = await _call(ASSISTANT_MODEL)
+        return summary
     except Exception as exc:
         log.warning("compactor failed (%s); using placeholder", exc)
         return "(compaction failed; conversation history kept as-is)"
@@ -675,7 +724,12 @@ async def run_prep(
         sources_text = vault_text + ("\n\n" + sources_text if sources_text else "")
 
     if sources_text:
-        messages = [{"role": "user", "content": sources_text}, *messages]
+        focus_header = (
+            f'The user is asking specifically about: "{user_msg_stripped}"\n'
+            "Use ONLY material from the sources below that is directly relevant to that specific subject.\n"
+            "Ignore information about unrelated entities even if they appear in the sources.\n\n"
+        )
+        messages = [{"role": "user", "content": focus_header + sources_text}, *messages]
 
     yield ("ready", PrepContext(
         messages=messages,
@@ -1081,10 +1135,32 @@ async def chat_completions(request: Request) -> Response:
                 log.error("assistant call failed: %s %s", exc.response.status_code, exc.response.text[:200])
                 raise HTTPException(status_code=502, detail="upstream assistant error") from exc
 
-        # Verifier
+        # Verifier + one correction pass
         verdict = {"pass": True, "problems": [], "required_fix": ""}
         if prep_ctx.verifier_enabled:
             verdict = await run_verifier(prep_ctx.user_msg_stripped, answer, client)
+            if not verdict["pass"] and verdict.get("required_fix"):
+                problems_text = "\n".join(f"- {p}" for p in verdict.get("problems", []))
+                correction_messages = [
+                    *prep_ctx.messages,
+                    {"role": "assistant", "content": answer},
+                    {
+                        "role": "user",
+                        "content": (
+                            f"Your previous answer has problems:\n{problems_text}\n\n"
+                            f"Required fix: {verdict['required_fix']}\n\n"
+                            "Please rewrite your answer correcting these issues."
+                        ),
+                    },
+                ]
+                try:
+                    answer = await call_assistant(
+                        prep_ctx.requested_model, correction_messages, prep_ctx.system_prompt, client
+                    )
+                    verdict = await run_verifier(prep_ctx.user_msg_stripped, answer, client)
+                    log.info("correction pass: verdict=%s", verdict.get("pass"))
+                except Exception as exc:
+                    log.warning("correction pass failed: %s", exc)
 
     # Append source ledger to grounded turns
     if prep_ctx.sources_text and answer:
