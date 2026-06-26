@@ -35,13 +35,17 @@ Implemented now:
 - deep-fetching search/RAG, pasted-link reading, source context, and verifier tags
 - Markdown/Obsidian export and optional OpenWebUI Knowledge upload
 - curated native skills and pipeline skill routing
+- **P0 — source ledger**: every search-grounded answer carries a `<!-- skillforge-ledger -->` block with per-source `url`, `source_type`, `checked_at`, `ttl_days`; km-exporter consumes it to write typed vault notes (`source/`, `decision/`, `claim/`, `comparison/`, `note/`) with freshness frontmatter
+- **P1 — vault RAG**: when `VAULT_KNOWLEDGE_ID` is set, the pipeline queries the OpenWebUI Knowledge collection alongside web search and injects fresh personal notes into context
+- **P2 — skill suggestion**: km-exporter detects qualifying sessions (score-weighted by note type) and drafts `SKILL.md` stubs to `skills-pending-review/` for human review
+- **P3 — knowledge graph**: SQLite + FTS5; entity extraction; wikilinks in vault note footers; `python -m km_exporter graph rebuild|query` CLI
+- **P4 — note privacy**: `KM_NOTE_PRIVACY=private` or `#private` tag in note body skips OpenWebUI Knowledge upload; vault writes always happen
 
 Planned, not yet implemented as the full vision:
 
-- structured claim and decision notes with freshness metadata
-- lightweight graph-guided retrieval over sources, claims, and decisions
-- session-to-skill suggestions, review queues, and sanitized skill export
-- explicit private, team, and public skill-governance boundaries
+- skill review queue UI, sanitized skill export, and team/public governance tiers
+- decay model for freshness (currently static TTL table by source type)
+- Hermes personal sidecar memory (Phase 6 in vision_plan)
 
 ## Quick Start
 
@@ -343,19 +347,32 @@ The prompt templates are in `prompts/`.
 The exporter:
 
 - reads `GET /api/v1/chats/all/db`
-- extracts only durable note candidates
-- redacts secret-looking values
-- skips highly sensitive content such as private keys
-- writes markdown to `${OBSIDIAN_VAULT_PATH}/${KM_NOTES_DIR}`
-- records processed notes in `KM_STATE_PATH`
-- appends audit events to `KM_MANIFEST_PATH`
-- uploads generated markdown into `OPENWEBUI_KNOWLEDGE_ID` when configured
+- extracts only durable note candidates (typed: source, decision, claim, comparison, note)
+- parses `<!-- skillforge-ledger -->` blocks from assistant turns to add freshness metadata
+- redacts secret-looking values; skips highly sensitive content such as private keys
+- writes markdown to `${OBSIDIAN_VAULT_PATH}/${KM_NOTES_DIR}/<type>/` subfolders with freshness frontmatter
+- records processed notes in `KM_STATE_PATH`; appends audit events to `KM_MANIFEST_PATH`
+- uploads to `OPENWEBUI_KNOWLEDGE_ID` when configured, skipping private notes
+- maintains a SQLite knowledge graph (`KM_GRAPH_DB_PATH`) with entity extraction and FTS search
+- drafts `SKILL.md` stubs to `skills-pending-review/` when a session qualifies (P2)
 
 Run one export manually:
 
 ```bash
 docker compose run --rm -e KM_EXPORT_ONCE=true km-exporter
 ```
+
+Query the knowledge graph:
+
+```bash
+# Rebuild index from manifest
+docker compose exec km-exporter python -m km_exporter graph rebuild
+
+# FTS search
+docker compose exec km-exporter python -m km_exporter graph query "LiteLLM"
+```
+
+Privacy control: set `KM_NOTE_PRIVACY=private` in `.env` to suppress all OpenWebUI uploads, or add `#private` to any message body to suppress just that note.
 
 ## Smoke Checks
 

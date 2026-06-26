@@ -1,8 +1,6 @@
 # SkillForge Agent Harness CODEMAP
 
-This map reflects the implemented `skillforge-chat-harness` milestone inside
-the broader SkillForge Agent Harness vision. Graph-guided knowledge and
-session-to-skill review workflows remain future work unless listed below.
+This map reflects the current implemented state: `skillforge-chat-harness` milestone plus SkillForge phases P0–P4 (typed notes, vault RAG, skill suggestion, knowledge graph, privacy).
 
 ## Runtime Flow
 
@@ -11,6 +9,11 @@ OpenWebUI -> pipeline -> LiteLLM -> provider API
           -> SearXNG + Valkey for reliable web search
           -> OpenWebUI SQLite volume for users, chats, API keys, native skills
 
+Pipeline per-turn retrieval (freshness-triggered or research skills):
+  pipeline -> search_rag.py -> SearXNG -> deep-fetch pages -> optional reranker
+           -> vault_rag.py  -> OpenWebUI Knowledge API (personal vault, if VAULT_KNOWLEDGE_ID set)
+           -> answer + <!-- skillforge-ledger --> block (url/source_type/checked_at/ttl_days per source)
+
 Optional Hermes-primary mode:
 OpenWebUI -> pipeline -> external Hermes Agent API -> Hermes memory + skills + safe tools
           -> pipeline -> LiteLLM -> provider API (fallback assistant)
@@ -18,8 +21,13 @@ OpenWebUI -> pipeline -> external Hermes Agent API -> Hermes memory + skills + s
 Optional Feynman research tools:
 Feynman -> SearXNG -> cached search results
 
-km-exporter -> OpenWebUI export API -> Obsidian vault
-            -> optional OpenWebUI Knowledge upload
+km-exporter (scheduled) -> OpenWebUI export API
+  -> extractor.py: parse ledger + classify note type (source/decision/claim/comparison/note)
+  -> writer.py: typed subfolders, freshness frontmatter, entity-based wikilinks
+  -> Obsidian vault (always)
+  -> OpenWebUI Knowledge upload (skipped when KM_NOTE_PRIVACY=private or #private tag)
+  -> graph.py: upsert to SQLite FTS5 knowledge graph
+  -> suggester.py: draft SKILL.md to skills-pending-review/ when session qualifies
 ```
 
 ## Top-Level Files
@@ -38,8 +46,10 @@ km-exporter -> OpenWebUI export API -> Obsidian vault
 
 | Path | Purpose |
 |------|---------|
-| `pipeline/app.py` | FastAPI OpenAI-compatible service. Exposes `/v1/models` with `hermes-agent` and `assistant`, and `/v1/chat/completions`. Handles auth, link reading, skill selection, pipeline-owned search/RAG orchestration, classifier fallback, verifier tags, token estimates, compaction, and Hermes forwarding. |
-| `pipeline/search_rag.py` | Pipeline-owned search orchestration, bounded query cache, concurrent-request de-duplication, candidate normalization, heuristic pre-rank, deep-fetch orchestration, and optional reranking. |
+| `pipeline/app.py` | FastAPI OpenAI-compatible service. Handles auth, link reading, skill selection, search/RAG, vault RAG, source ledger emission, verifier tags, token estimates, compaction, and Hermes forwarding. |
+| `pipeline/search_rag.py` | Pipeline-owned search: SearXNG query, bounded cache, de-duplication, heuristic pre-rank, deep-fetch, optional reranking. `should_search()` triggers on freshness keywords or research skills. `SOURCE_TTL_DAYS` table used for ledger. |
+| `pipeline/vault_rag.py` | Queries an OpenWebUI Knowledge collection for personal vault notes. `VAULT_RAG_ENABLED = bool(VAULT_KNOWLEDGE_ID)`. Skips stale notes (`status: stale` in frontmatter). Returns formatted `[Vault: {title}]` snippets. |
+| `pipeline/link_reader.py` | Fetches URLs found in user messages with bounded timeouts/bytes. |
 | `pipeline/Dockerfile` | Builds the pipeline service image with `uvicorn`. |
 | `pipeline/requirements.txt` | Runtime Python dependencies for the pipeline. |
 
@@ -141,20 +151,56 @@ skill rows: 10
 
 | Path | Purpose |
 |------|---------|
-| `km-exporter/km_exporter/config.py` | Reads exporter settings from env. |
-| `km-exporter/km_exporter/runner.py` | Main loop: export chats, extract candidates, write notes, optional Knowledge upload. |
+| `km-exporter/km_exporter/config.py` | Reads all exporter settings from env. See env vars table in `CLAUDE.md` for full list. |
+| `km-exporter/km_exporter/runner.py` | Main loop: export chats → extract → write notes → upload (privacy-filtered) → graph upsert → skill suggestion. |
+| `km-exporter/km_exporter/extractor.py` | Extracts typed `NoteCandidate` objects. Parses `<!-- skillforge-ledger -->` blocks for `source_type`/`checked_at`/`ttl_days`. Detects `#private` tag (case-insensitive). |
+| `km-exporter/km_exporter/writer.py` | Writes typed vault notes to `<type>/` subfolders. Computes `expires_at`/`status` freshness frontmatter. Appends `## Related` wikilinks from entity extraction. Graph upsert is best-effort (wrapped in try/except, never blocks write). |
+| `km-exporter/km_exporter/entities.py` | Regex + lexicon-based entity extraction. Returns `Entity(slug, name, kind)` list. Tech lexicon covers `ollama`, `litellm`, `searxng`, `openwebui`, etc. ALLCAPS tokens before TitleCase in priority order. |
+| `km-exporter/km_exporter/graph.py` | SQLite + FTS5 knowledge graph. `GraphStore.upsert_note()` → entities + notes + relations tables + FTS index. `search()`, `notes_for_entity()`, `stale_claims()`. `rebuild_from_manifest()` for full index rebuild. |
+| `km-exporter/km_exporter/suggester.py` | Detects qualifying sessions for skill drafting. Score weights: decision=2, source=2, claim=2, comparison=1, note=0. Writes `skills-pending-review/<chat-id>.md` with `skillforge-skill-candidate` frontmatter marker. |
 | `km-exporter/km_exporter/openwebui.py` | OpenWebUI API client for chat export, file upload, and Knowledge attachment. |
-| `km-exporter/km_exporter/extractor.py` | Extracts durable note candidates from OpenWebUI chat export data. |
-| `km-exporter/km_exporter/writer.py` | Writes markdown notes, state, and manifest records. |
+| `km-exporter/km_exporter/__main__.py` | CLI entrypoint. `python -m km_exporter` runs the export loop. `python -m km_exporter graph rebuild\|query <terms>` operates the graph. |
 | `km-exporter/tests/` | Exporter tests and fixtures. |
 
 ## Current Verification Commands
 
 ```bash
-python3 -m py_compile pipeline/app.py pipeline/link_reader.py pipeline/search_rag.py openwebui/cleanup_functions.py openwebui/print_jwt.py openwebui/seed_skills.py openwebui/seed_user.py
+# Syntax check all pipeline and openwebui Python
+python3 -m py_compile pipeline/app.py pipeline/link_reader.py pipeline/search_rag.py pipeline/vault_rag.py openwebui/cleanup_functions.py openwebui/print_jwt.py openwebui/seed_skills.py openwebui/seed_user.py
+
+# Unit tests
 uv run --project pipeline pytest pipeline/tests
 uv run --with pytest --with requests pytest km-exporter/tests
+
+# Services up
 docker compose ps
+```
+
+P0 ledger smoke check (freshness keyword triggers search + ledger):
+
+```bash
+MASTER_KEY=$(grep LITELLM_MASTER_KEY .env | head -1 | cut -d= -f2-)
+docker exec custom_chatbot-openwebui-1 python3 -c "
+import urllib.request, json
+req = urllib.request.Request('http://pipeline:8000/v1/chat/completions',
+  data=json.dumps({'model':'assistant','messages':[{'role':'user','content':'What is the latest version of Python?'}],'stream':False}).encode(),
+  headers={'Authorization': 'Bearer $MASTER_KEY', 'Content-Type': 'application/json'}, method='POST')
+c = json.loads(urllib.request.urlopen(req, timeout=35).read())['choices'][0]['message']['content']
+print('ledger:', '<!-- skillforge-ledger' in c)
+"
+```
+
+P1 vault RAG smoke check (requires VAULT_KNOWLEDGE_ID set):
+
+```bash
+docker exec custom_chatbot-pipeline-1 python3 -c "import vault_rag; print('enabled:', vault_rag.VAULT_RAG_ENABLED)"
+```
+
+P3 graph CLI:
+
+```bash
+docker compose exec km-exporter python -m km_exporter graph rebuild
+docker compose exec km-exporter python -m km_exporter graph query "LiteLLM"
 ```
 
 OpenWebUI expected DB/API surface:
