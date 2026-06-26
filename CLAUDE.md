@@ -16,8 +16,10 @@ docker compose -f docker-compose.yml -f docker-compose.hermes.yml up -d portal l
 # Optional: cross-encoder reranker (--profile research)
 docker compose --profile research up -d reranker
 
-# Rebuild pipeline after code changes
-docker compose build pipeline && docker compose up -d pipeline
+# Refresh after code changes (uses layer cache — fast, not a full rebuild)
+./refresh.sh                        # pipeline + km-exporter
+./refresh.sh pipeline               # single service
+./refresh.sh pipeline km-exporter feynman  # explicit list
 
 # Get OpenWebUI token login JWT
 docker compose exec openwebui python /app/print_jwt.py
@@ -93,6 +95,24 @@ See `.env.example` for the full contract. Critical ones:
 | `OPENWEBUI_AUTH_KEY` | Seeded OpenWebUI API key (for scripts, not browser login) |
 | `WEBUI_SECRET_KEY` | Stable JWT signing key; losing it logs out all active sessions |
 | `LITELLM_ASSISTANT_MODEL` | Provider model behind the `assistant` alias (e.g. `openai/gpt-4o-mini`) |
+
+## ⛔ Success criteria (HARD RULE — never skip)
+
+**A feature is NOT done until it is running and reachable. Declaring success before SIT is forbidden.**
+
+Before saying "done", "complete", "working", or "fixed" for ANY change to this stack:
+
+1. **Rebuild** — run `./refresh.sh <service>` (or the equivalent build+up command)
+2. **Container running** — `docker compose ps` shows the service as healthy/running, not exited
+3. **End-to-end reachable** — prove the feature works through the actual stack, not just unit tests:
+   - Pipeline change → send a real request via OpenWebUI or `docker compose exec -T openwebui python3 -c "..."` through the internal network
+   - km-exporter change → run an actual export and verify output files exist
+   - Config/env change → confirm the running container picked it up (check logs)
+4. **No silent failure** — check `docker compose logs <service> --tail=20` for errors after the test
+
+Unit tests passing is a **necessary** condition, not a **sufficient** one. Tests run against the source; the container runs against the built image. A build error, missing env var, or wrong mount silently breaks things that tests cannot catch.
+
+**If you cannot complete SIT (stack is not running, external deps unavailable), say so explicitly — do NOT declare success.**
 
 ## Operational notes
 
