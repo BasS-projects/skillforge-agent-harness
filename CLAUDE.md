@@ -114,6 +114,29 @@ Unit tests passing is a **necessary** condition, not a **sufficient** one. Tests
 
 **If you cannot complete SIT (stack is not running, external deps unavailable), say so explicitly — do NOT declare success.**
 
+### Blocked? Mark it, don't hide it.
+
+If SIT cannot run because of an environment blocker, report status as:
+
+```
+STATUS: NOT COMPLETE — BLOCKED
+Blocker: <one-line description>
+User action needed: <exact thing the user must do>
+Will resume: <what you will do once unblocked>
+```
+
+Common blockers and what to ask for:
+
+| Symptom | Blocker | Ask user to |
+|---------|---------|-------------|
+| `docker: command not found` or `Cannot connect to Docker daemon` | Docker Desktop not running | Open Docker Desktop and wait for the whale icon to show running |
+| `docker compose ps` shows containers exited or missing | Stack not started | Run `docker compose up -d` or `./refresh.sh` |
+| Tailscale-routed service unreachable (Hermes API, remote LiteLLM) | Tailscale not connected | Run `tailscale up` or open the Tailscale app and connect |
+| LiteLLM returns 401/403 on provider calls | Provider API key missing or expired | Check `LITELLM_ASSISTANT_MODEL` and the corresponding API key in `.env` |
+| `./refresh.sh` exits with build error | Dockerfile or dependency issue | Share the full build error — do not retry blindly |
+
+Do NOT silently skip SIT and declare success when blocked. Do NOT retry the same failing command more than twice without asking for help. Mark the task incomplete and hand the specific blocker to the user.
+
 ## Operational notes
 
 - **Volume warning**: `openwebui-data` holds all chat history, users, native skills. `docker compose down -v` wipes it.
