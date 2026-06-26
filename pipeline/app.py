@@ -919,7 +919,9 @@ async def _chat_completions_stream(
                     else:
                         yield raw
 
-            # Append ledger chunk (invisible HTML comment, captured by km-exporter)
+            # Ledger goes into reasoning_content so it is hidden from the chat bubble.
+            # TODO(km-exporter): update parse_ledger to read from reasoning_content
+            # field in OpenWebUI's message store rather than message text.
             used_urls: list[str] = []
             if prep_ctx.retrieval_bundle is not None and prep_ctx.retrieval_bundle.selected_urls:
                 used_urls = prep_ctx.retrieval_bundle.selected_urls
@@ -927,7 +929,7 @@ async def _chat_completions_stream(
                 used_urls = [r.url for r in prep_ctx.direct_url_results if r.ok]
             if used_urls and answer_buffer:
                 ledger = attach_source_ledger("", used_urls)[2:]  # strip leading "\n\n"
-                yield _sse_chunk(chunk_id, model_label, content=f"\n\n{ledger}")
+                yield _indicator_chunk(chunk_id, model_label, ledger)
 
             # Verifier (off the critical path — runs after user is already reading the answer)
             verdict: dict[str, Any] = {"pass": True, "problems": [], "required_fix": ""}
