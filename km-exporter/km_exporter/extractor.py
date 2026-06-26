@@ -35,6 +35,7 @@ class NoteCandidate:
     checked_at: str | None = None   # ISO UTC string from ledger
     ttl_days: int | None = None     # from ledger
     private: bool = False           # per-note privacy control
+    source_user_id: str | None = None  # OpenWebUI user_id; for future per-user isolation
 
 
 def redact_secrets(text: str) -> tuple[str, int, bool]:
@@ -97,11 +98,12 @@ def extract_candidates(export_data: Any, max_notes: int = 50) -> list[NoteCandid
         chat_id = _chat_id(chat)
         title = _chat_title(chat)
         created_at = _created_at(chat)
+        user_id = _user_id(chat)
         for role, text in _iter_message_text(chat):
             if len(candidates) >= max_notes:
                 return candidates
             try:
-                candidate = _candidate_from_text(text, chat_id, title, created_at, role=role)
+                candidate = _candidate_from_text(text, chat_id, title, created_at, role=role, user_id=user_id)
             except Exception as exc:
                 log.warning("Skipping malformed message in chat %s: %s", chat_id, exc)
                 continue
@@ -135,6 +137,18 @@ def _chat_id(chat: dict[str, Any]) -> str:
                 return str(nested[key])
     raw = repr(chat)[:500]
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _user_id(chat: dict[str, Any]) -> str | None:
+    for key in ("user_id", "user"):
+        if chat.get(key):
+            return str(chat[key])
+    nested = chat.get("chat")
+    if isinstance(nested, dict):
+        for key in ("user_id", "user"):
+            if nested.get(key):
+                return str(nested[key])
+    return None
 
 
 def _chat_title(chat: dict[str, Any]) -> str:
@@ -200,7 +214,7 @@ def _message_content(message: Any) -> str:
     return str(content).strip()
 
 
-def _candidate_from_text(text: str, chat_id: str, title: str, created_at: int | None, role: str = "assistant") -> NoteCandidate | None:
+def _candidate_from_text(text: str, chat_id: str, title: str, created_at: int | None, role: str = "assistant", user_id: str | None = None) -> NoteCandidate | None:
     ledger_entries = parse_ledger(text) if role == "assistant" else []
     text_clean = strip_ledger(text)
     clean, secret_count, too_sensitive = redact_secrets(text_clean.strip())
@@ -250,6 +264,7 @@ def _candidate_from_text(text: str, chat_id: str, title: str, created_at: int | 
         checked_at=str(le["checked_at"]) if "checked_at" in le else None,
         ttl_days=int(le["ttl_days"]) if "ttl_days" in le else None,
         private=private,
+        source_user_id=user_id,
     )
 
 

@@ -132,6 +132,8 @@ def render_note(
         f'source_created_at: "{created}"',
         f"tags: [{tags}]",
     ]
+    if candidate.source_user_id:
+        frontmatter.append(f'source_user_id: "{_escape_yaml(candidate.source_user_id)}"')
     freshness = compute_freshness(candidate)
     if freshness:
         frontmatter += [

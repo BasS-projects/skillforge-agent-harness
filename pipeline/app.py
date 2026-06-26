@@ -661,9 +661,9 @@ async def _fetch_urls(client: "httpx.AsyncClient", user_msg_stripped: str) -> li
         return []
 
 
-async def _fetch_vault(client: "httpx.AsyncClient", user_msg_stripped: str) -> list:
+async def _fetch_vault(client: "httpx.AsyncClient", user_msg_stripped: str, knowledge_id: str) -> list:
     try:
-        results = await vault_rag.query_vault(client, user_msg_stripped)
+        results = await vault_rag.query_vault(client, user_msg_stripped, knowledge_id=knowledge_id)
         if results:
             log.info("vault_rag: %d results", len(results))
         return results
@@ -731,7 +731,9 @@ async def run_prep(
 
     if not will_delegate_feynman:
         run_link = link_reader.LINK_READER_ENABLED
-        run_vault = vault_rag.VAULT_RAG_ENABLED
+        # Resolve the vault collection for THIS request (fail-closed per-user seam).
+        vault_kid = vault_rag.resolve_vault_collection(payload)
+        run_vault = bool(vault_kid)
 
         if run_link or run_vault:
             yield ("status", "Reading sources…")
@@ -740,7 +742,7 @@ async def run_prep(
         if run_link:
             coros.append(_fetch_urls(client, user_msg_stripped))
         if run_vault:
-            coros.append(_fetch_vault(client, user_msg_stripped))
+            coros.append(_fetch_vault(client, user_msg_stripped, vault_kid))
 
         if coros:
             gathered = await asyncio.gather(*coros, return_exceptions=True)

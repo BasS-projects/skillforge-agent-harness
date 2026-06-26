@@ -147,3 +147,32 @@ def test_candidate_without_private_tag() -> None:
     assert candidate is not None
     assert candidate.private is False
     assert "private" not in candidate.tags
+
+
+def test_candidate_carries_user_id() -> None:
+    text = "We decided to use LiteLLM as the model router."
+    candidate = _candidate_from_text(text, "chat-8", "Test", None, user_id="user-123")
+    assert candidate is not None
+    assert candidate.source_user_id == "user-123"
+
+
+def test_candidate_user_id_defaults_none() -> None:
+    text = "We decided to use LiteLLM as the model router."
+    candidate = _candidate_from_text(text, "chat-9", "Test", None)
+    assert candidate is not None
+    assert candidate.source_user_id is None
+
+
+def test_extract_candidates_threads_chat_user_id() -> None:
+    export = [{
+        "id": "chat-10",
+        "user_id": "owner-42",
+        "title": "Routing decision",
+        "chat": {"history": {"messages": {
+            "m1": {"role": "assistant",
+                   "content": "We decided to use LiteLLM as the model router."},
+        }}},
+    }]
+    candidates = extract_candidates(export, max_notes=5)
+    assert candidates
+    assert all(c.source_user_id == "owner-42" for c in candidates)

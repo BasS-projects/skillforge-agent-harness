@@ -93,6 +93,25 @@ docker exec custom_chatbot-pipeline-1 python3 -c "import vault_rag; print('enabl
 # "What does my second brain say about LiteLLM?"
 ```
 
+### Multi-user isolation (NOT enforced today)
+
+The current instance is single-user, so the vault is **one shared collection**
+(`VAULT_KNOWLEDGE_ID`) — every request sees every note. The plumbing for
+per-user isolation exists but is inert:
+
+- Exported notes carry `source_user_id` in frontmatter (from the chat's owner).
+- The pipeline routes through `vault_rag.resolve_vault_collection(payload)` — the
+  single seam where per-user mapping plugs in. With `VAULT_MULTI_USER` unset it
+  returns the shared collection; when set it keys on `payload["user"]["id"]` and
+  **fails closed** (returns `None` → no vault results) for any unresolvable identity.
+
+To actually enforce isolation: (1) provision real OpenWebUI accounts (today there
+is one shared `admin@local`), (2) set `ENABLE_FORWARD_USER_INFO_HEADERS=true` so
+the pipeline receives `user.id`, (3) create per-user Knowledge collections, and
+(4) set `VAULT_MULTI_USER=1` and populate `_VAULT_USER_COLLECTIONS`
+(`user_id → collection_id`) in `vault_rag.py`. Until all four are done, leave
+`VAULT_MULTI_USER` unset.
+
 ---
 
 ## P2 — Skill Suggestion Loop

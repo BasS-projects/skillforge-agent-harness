@@ -159,6 +159,39 @@ def test_vault_prepend_ordering_empty_web() -> None:
     assert sources_text == vault_text
 
 
+# ---- resolve_vault_collection: per-user fail-closed seam --------------------
+
+
+def test_resolve_collection_single_user_returns_shared(monkeypatch) -> None:
+    monkeypatch.setattr(vault_rag, "VAULT_MULTI_USER", False)
+    monkeypatch.setattr(vault_rag, "VAULT_KNOWLEDGE_ID", "shared-kid")
+    assert vault_rag.resolve_vault_collection({}) == "shared-kid"
+
+
+def test_resolve_collection_single_user_empty_returns_none(monkeypatch) -> None:
+    monkeypatch.setattr(vault_rag, "VAULT_MULTI_USER", False)
+    monkeypatch.setattr(vault_rag, "VAULT_KNOWLEDGE_ID", "")
+    assert vault_rag.resolve_vault_collection({}) is None
+
+
+def test_resolve_collection_multiuser_no_identity_fails_closed(monkeypatch) -> None:
+    """Multi-user + no resolvable identity must return None, NOT the shared
+    collection — otherwise an unidentified request would leak every note."""
+    monkeypatch.setattr(vault_rag, "VAULT_MULTI_USER", True)
+    monkeypatch.setattr(vault_rag, "VAULT_KNOWLEDGE_ID", "shared-kid")
+    monkeypatch.setattr(vault_rag, "_VAULT_USER_COLLECTIONS", {})
+    assert vault_rag.resolve_vault_collection({}) is None
+    # known user but no mapping entry -> still fail closed
+    assert vault_rag.resolve_vault_collection({"user": {"id": "u1"}}) is None
+
+
+def test_resolve_collection_multiuser_with_mapping(monkeypatch) -> None:
+    monkeypatch.setattr(vault_rag, "VAULT_MULTI_USER", True)
+    monkeypatch.setattr(vault_rag, "_VAULT_USER_COLLECTIONS", {"u1": "kid-u1"})
+    assert vault_rag.resolve_vault_collection({"user": {"id": "u1"}}) == "kid-u1"
+    assert vault_rag.resolve_vault_collection({"user": {"id": "u2"}}) is None
+
+
 @pytest.mark.asyncio
 async def test_query_vault_frontmatter_stripped() -> None:
     """YAML frontmatter block is absent from the returned body string."""

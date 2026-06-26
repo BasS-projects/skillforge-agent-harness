@@ -22,6 +22,35 @@ VAULT_KNOWLEDGE_ID = os.environ.get("VAULT_KNOWLEDGE_ID", "")
 VAULT_MAX_RESULTS = int(os.environ.get("VAULT_MAX_RESULTS", "3"))
 VAULT_RAG_ENABLED = bool(VAULT_KNOWLEDGE_ID)
 
+# Per-user isolation switch. Off (default): single shared collection — correct
+# for a single-user instance. On: vault is keyed on the requesting user's id.
+VAULT_MULTI_USER = os.environ.get("VAULT_MULTI_USER", "").lower() in ("1", "true", "yes")
+# user_id -> collection_id. Empty until real OpenWebUI accounts are provisioned;
+# while empty in multi-user mode every lookup misses and resolve_vault_collection
+# returns None (fail closed). Populate when per-user collections exist.
+_VAULT_USER_COLLECTIONS: dict[str, str] = {}
+
+
+def resolve_vault_collection(payload: dict) -> str | None:
+    """Pick the vault collection id for a request — the single per-user seam.
+
+    Single-user (default): the shared ``VAULT_KNOWLEDGE_ID``.
+
+    Multi-user (``VAULT_MULTI_USER`` set): keyed on ``payload["user"]["id"]``.
+    **Fail closed** — an unresolvable identity (no forwarded user, or no mapping
+    entry) returns ``None`` so :func:`query_vault` yields ``[]``. Never falls
+    back to a shared collection: a mapping miss must not leak another user's
+    notes. Upgrade path: provision accounts + set ``ENABLE_FORWARD_USER_INFO_HEADERS``
+    in OpenWebUI + per-user collections, then populate ``_VAULT_USER_COLLECTIONS``.
+    """
+    if not VAULT_MULTI_USER:
+        return VAULT_KNOWLEDGE_ID or None
+    user = payload.get("user")
+    uid = user.get("id") if isinstance(user, dict) else None
+    if not uid:
+        return None
+    return _VAULT_USER_COLLECTIONS.get(str(uid))
+
 # --- Internals ---------------------------------------------------------------
 
 _FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n?", re.DOTALL)
