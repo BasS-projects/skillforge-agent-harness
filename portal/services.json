@@ -10,5 +10,11 @@
     "description": "Local metasearch service used by OpenWebUI web search.",
     "url": "http://{host}:18084",
     "group": "Search"
+  },
+  {
+    "name": "Knowledge Graph",
+    "description": "Interactive graph of entities and notes from your chats.",
+    "url": "http://{host}:3010/graph.html",
+    "group": "Knowledge"
   }
 ]

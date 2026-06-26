@@ -30,6 +30,7 @@ class Settings:
     skill_min_score: int
     graph_enabled: bool
     graph_db_path: Path
+    graph_json_path: Path
     max_entities_per_note: int
     note_privacy: str
 
@@ -54,6 +55,7 @@ class Settings:
             skill_min_score=int(os.getenv("KM_SKILL_MIN_SCORE", "3")),
             graph_enabled=_bool_env("KM_GRAPH_ENABLED", default=True),
             graph_db_path=Path(os.getenv("KM_GRAPH_DB_PATH", "/state/skillforge-graph.db")),
+            graph_json_path=Path(os.getenv("KM_GRAPH_JSON_PATH", "/graph-data/graph.json")),
             max_entities_per_note=int(os.getenv("KM_MAX_ENTITIES_PER_NOTE", "8")),
             note_privacy=note_privacy,
         )

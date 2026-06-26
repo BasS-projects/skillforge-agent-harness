@@ -7,8 +7,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY km_exporter ./km_exporter
 RUN useradd --create-home --uid 10001 appuser \
-    && mkdir -p /state /vault \
-    && chown -R appuser:appuser /app /state /vault
+    && mkdir -p /state /vault /graph-data \
+    && chown -R appuser:appuser /app /state /vault /graph-data
 
 USER appuser
 

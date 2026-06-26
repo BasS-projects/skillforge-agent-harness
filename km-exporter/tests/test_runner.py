@@ -30,6 +30,7 @@ def mock_settings(tmp_path: Path) -> Settings:
         skill_min_score=3,
         graph_enabled=True,
         graph_db_path=tmp_path / "graph.db",
+        graph_json_path=tmp_path / "graph.json",
         max_entities_per_note=8,
         note_privacy="public",
     )
@@ -72,6 +73,7 @@ def test_run_once_with_skill_suggest_disabled(tmp_path: Path) -> None:
         skill_min_score=3,
         graph_enabled=True,
         graph_db_path=tmp_path / "graph.db",
+        graph_json_path=tmp_path / "graph.json",
         max_entities_per_note=8,
         note_privacy="public",
     )
@@ -213,6 +215,7 @@ def test_run_once_graph_disabled_not_opened(tmp_path: Path) -> None:
         skill_min_score=3,
         graph_enabled=False,
         graph_db_path=tmp_path / "graph.db",
+        graph_json_path=tmp_path / "graph.json",
         max_entities_per_note=8,
         note_privacy="public",
     )
@@ -306,6 +309,7 @@ def test_run_once_privacy_mode_private_blocks_upload(tmp_path: Path) -> None:
         skill_min_score=3,
         graph_enabled=False,
         graph_db_path=tmp_path / "graph.db",
+        graph_json_path=tmp_path / "graph.json",
         max_entities_per_note=8,
         note_privacy="private",
     )
@@ -353,6 +357,7 @@ def test_run_once_privacy_mode_public_uploads_all_public_notes(tmp_path: Path) -
         skill_min_score=3,
         graph_enabled=False,
         graph_db_path=tmp_path / "graph.db",
+        graph_json_path=tmp_path / "graph.json",
         max_entities_per_note=8,
         note_privacy="public",
     )
@@ -429,6 +434,7 @@ def test_run_once_privacy_mode_public_excludes_private_notes(tmp_path: Path) -> 
         skill_min_score=3,
         graph_enabled=False,
         graph_db_path=tmp_path / "graph.db",
+        graph_json_path=tmp_path / "graph.json",
         max_entities_per_note=8,
         note_privacy="public",
     )
@@ -505,6 +511,7 @@ def test_run_once_no_knowledge_id_skips_upload(tmp_path: Path) -> None:
         skill_min_score=3,
         graph_enabled=False,
         graph_db_path=tmp_path / "graph.db",
+        graph_json_path=tmp_path / "graph.json",
         max_entities_per_note=8,
         note_privacy="public",
     )

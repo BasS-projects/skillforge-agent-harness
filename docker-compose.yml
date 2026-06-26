@@ -93,6 +93,7 @@ services:
     command: ["python", "-m", "http.server", "8000"]
     volumes:
       - ./portal:/srv/portal:ro
+      - graph-data:/srv/portal/graph:ro
     ports:
       - "${PORTAL_BIND_ADDR:-127.0.0.1}:${PORTAL_PORT:-3010}:8000"
     read_only: true
@@ -252,12 +253,14 @@ services:
       # P3 Knowledge graph
       KM_GRAPH_ENABLED: ${KM_GRAPH_ENABLED:-true}
       KM_GRAPH_DB_PATH: ${KM_GRAPH_DB_PATH:-/state/skillforge-graph.db}
+      KM_GRAPH_JSON_PATH: ${KM_GRAPH_JSON_PATH:-/graph-data/graph.json}
       KM_MAX_ENTITIES_PER_NOTE: ${KM_MAX_ENTITIES_PER_NOTE:-8}
       # P4 Governance — privacy control for Knowledge uploads
       KM_NOTE_PRIVACY: ${KM_NOTE_PRIVACY:-public}
     volumes:
       - ${OBSIDIAN_VAULT_PATH:-./data/obsidian-vault}:/vault
       - km-exporter-state:/state
+      - graph-data:/graph-data
     read_only: true
     tmpfs:
       - /tmp
@@ -316,3 +319,4 @@ volumes:
   km-exporter-state:
   tailscale-state:
   feynman-data:
+  graph-data:

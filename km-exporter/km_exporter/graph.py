@@ -223,6 +223,65 @@ class GraphStore:
         ).fetchall()
         return [dict(row) for row in rows]
 
+    def export_graph(self) -> dict:
+        """Return the full graph as a JSON-serialisable dict for visualisation.
+
+        Nodes are entities + notes; edges are note→entity relations. Note↔note
+        links are derived client-side (shared entities), not stored here.
+        """
+        entities = [
+            {
+                "id": f"e{row['id']}",
+                "slug": row["slug"],
+                "name": row["name"],
+                "kind": row["kind"],
+                "mention_count": row["mention_count"],
+            }
+            for row in self._conn.execute(
+                "SELECT id, slug, name, kind, mention_count FROM entities"
+            ).fetchall()
+        ]
+        notes = [
+            {
+                "id": f"n{row['note_id']}",
+                "note_id": row["note_id"],
+                "title": row["title"],
+                "note_type": row["note_type"],
+                "confidence": row["confidence"],
+                "expires_at": row["expires_at"],
+            }
+            for row in self._conn.execute(
+                "SELECT note_id, title, note_type, confidence, expires_at FROM notes"
+            ).fetchall()
+        ]
+        edges = [
+            {"source": f"n{row['note_id']}", "target": f"e{row['entity_id']}"}
+            for row in self._conn.execute(
+                "SELECT note_id, entity_id FROM relations"
+            ).fetchall()
+        ]
+        return {"nodes": {"entities": entities, "notes": notes}, "edges": edges}
+
+    def dump_json(self, json_path: str | Path) -> bool:
+        """Write :meth:`export_graph` output to *json_path* (for the portal
+        viewer). Best-effort: logs and returns False on failure."""
+        try:
+            graph = self.export_graph()
+            out = Path(json_path)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(json.dumps(graph), encoding="utf-8")
+            logger.info(
+                "wrote graph json: %d entities, %d notes, %d edges -> %s",
+                len(graph["nodes"]["entities"]),
+                len(graph["nodes"]["notes"]),
+                len(graph["edges"]),
+                json_path,
+            )
+            return True
+        except Exception as exc:  # noqa: BLE001 - best-effort, must not break export
+            logger.warning("dump_json failed: %s", exc)
+            return False
+
     def close(self) -> None:
         self._conn.commit()
         self._conn.close()
@@ -308,5 +367,20 @@ def rebuild_from_manifest(db_path: str | Path, manifest_path: str | Path) -> Non
                     entities=entities,
                     body=body,
                 )
+    finally:
+        store.close()
+
+
+def write_graph_json(db_path: str | Path, json_path: str | Path) -> bool:
+    """Open *db_path*, export the graph to *json_path* (for the CLI rebuild
+    path). Best-effort. Inside run_once use GraphStore.dump_json on the already
+    open store instead of reopening."""
+    try:
+        store = GraphStore(db_path)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("write_graph_json: cannot open %s: %s", db_path, exc)
+        return False
+    try:
+        return store.dump_json(json_path)
     finally:
         store.close()

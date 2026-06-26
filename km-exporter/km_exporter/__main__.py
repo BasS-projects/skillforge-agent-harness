@@ -14,14 +14,15 @@ def main() -> None:
 def _graph_cmd(args: list[str]) -> None:
     """Handle 'graph' subcommand: rebuild or query."""
     from .config import Settings
-    from .graph import GraphStore, rebuild_from_manifest
+    from .graph import GraphStore, rebuild_from_manifest, write_graph_json
 
     settings = Settings.from_env()
 
     if not args or args[0] == "rebuild":
         print("Rebuilding graph from manifest...", flush=True)
         rebuild_from_manifest(settings.graph_db_path, settings.manifest_path)
-        print("Done.", flush=True)
+        write_graph_json(settings.graph_db_path, settings.graph_json_path)
+        print(f"Done. Graph JSON -> {settings.graph_json_path}", flush=True)
     elif args[0] == "query" and len(args) > 1:
         graph = GraphStore(settings.graph_db_path)
         results = graph.search(" ".join(args[1:]))

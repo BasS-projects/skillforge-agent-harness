@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Knowledge Graph</title>
+    <style>
+      :root {
+        --bg: #0e1117;
+        --panel: rgba(22, 27, 34, 0.86);
+        --border: #2b313b;
+        --text: #e6edf3;
+        --muted: #8b949e;
+        --note: #58a6ff;       /* notes */
+        --entity: #d2a8ff;     /* entities */
+        --accent: #2f81f7;
+      }
+      * { box-sizing: border-box; }
+      html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+        font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+      #graph { position: fixed; inset: 0; }
+
+      .panel {
+        position: fixed; z-index: 5; background: var(--panel); border: 1px solid var(--border);
+        border-radius: 12px; backdrop-filter: blur(8px); box-shadow: 0 12px 32px rgba(0,0,0,0.4);
+      }
+      .controls { top: 16px; left: 16px; padding: 14px 16px; max-width: 280px; }
+      .controls h1 { margin: 0 0 2px; font-size: 15px; letter-spacing: 0.2px; }
+      .controls .sub { margin: 0 0 12px; font-size: 12px; color: var(--muted); }
+      .row { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+      .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+      .seg button { background: transparent; color: var(--muted); border: 0; padding: 6px 10px;
+        font-size: 12px; cursor: pointer; }
+      .seg button.active { background: var(--accent); color: #fff; }
+      .stat { font-size: 11px; color: var(--muted); margin-top: 10px; }
+      input[type="search"] { width: 100%; margin-top: 8px; padding: 7px 9px; font-size: 12px;
+        background: #0d1117; color: var(--text); border: 1px solid var(--border); border-radius: 8px; }
+
+      .legend { bottom: 16px; left: 16px; padding: 10px 14px; font-size: 12px; }
+      .legend .item { display: flex; align-items: center; gap: 8px; margin: 4px 0; color: var(--muted); }
+      .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+
+      .overlay { position: fixed; inset: 0; display: none; place-items: center; z-index: 10;
+        background: rgba(14,17,23,0.92); text-align: center; padding: 24px; }
+      .overlay.show { display: grid; }
+      .overlay .card { max-width: 420px; }
+      .overlay h2 { margin: 0 0 8px; }
+      .overlay p { color: var(--muted); font-size: 14px; line-height: 1.5; }
+      .overlay code { background: #161b22; padding: 2px 6px; border-radius: 5px; color: var(--text); }
+      a.back { position: fixed; top: 16px; right: 16px; z-index: 6; color: var(--muted);
+        font-size: 12px; text-decoration: none; border: 1px solid var(--border);
+        padding: 6px 12px; border-radius: 8px; background: var(--panel); }
+      a.back:hover { color: var(--text); }
+    </style>
+  </head>
+  <body>
+    <div id="graph"></div>
+
+    <a class="back" href="./index.html">← Services</a>
+
+    <section class="panel controls">
+      <h1>Knowledge Graph</h1>
+      <p class="sub">Entities and notes extracted from your chats.</p>
+      <div class="row">
+        <span style="font-size:12px;color:var(--muted)">View</span>
+        <span class="seg" id="mode">
+          <button data-mode="bipartite" class="active">Notes + entities</button>
+          <button data-mode="notes">Note ↔ note</button>
+        </span>
+      </div>
+      <input type="search" id="search" placeholder="Highlight by name…" />
+      <p class="stat" id="stat">Loading…</p>
+    </section>
+
+    <section class="panel legend" id="legend"></section>
+
+    <div class="overlay" id="overlay">
+      <div class="card">
+        <h2>No graph yet</h2>
+        <p>The knowledge graph is empty or hasn't been generated. Run an export
+          (or <code>python -m km_exporter graph rebuild</code>) to populate it,
+          then refresh.</p>
+      </div>
+    </div>
+
+    <script src="./vendor/force-graph.min.js"></script>
+    <script src="./graph.js"></script>
+  </body>
+</html>

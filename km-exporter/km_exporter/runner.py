@@ -38,6 +38,11 @@ def run_once(settings: Settings) -> dict:
         max_entities=settings.max_entities_per_note,
     )
     if graph:
+        # Export the graph as JSON for the portal viewer (best-effort) before close.
+        try:
+            graph.dump_json(settings.graph_json_path)
+        except Exception:
+            pass
         try:
             graph.close()
         except Exception:

@@ -285,3 +285,35 @@ def test_rebuild_from_manifest_missing_file(tmp_path: Path) -> None:
     count = conn.execute("SELECT COUNT(*) FROM notes").fetchone()[0]
     conn.close()
     assert count == 0
+
+
+def test_export_graph_returns_nodes_and_edges(tmp_path: Path) -> None:
+    store = GraphStore(tmp_path / "km.db")
+    _simple_upsert(store, note_id="n1", entities=[_make_entity("litellm", "LiteLLM")])
+    graph = store.export_graph()
+    store.close()
+
+    notes = graph["nodes"]["notes"]
+    entities = graph["nodes"]["entities"]
+    edges = graph["edges"]
+    assert [n["note_id"] for n in notes] == ["n1"]
+    assert any(e["slug"] == "litellm" for e in entities)
+    # one note->entity edge, with prefixed node ids that match the node lists
+    assert len(edges) == 1
+    note_ids = {n["id"] for n in notes}
+    entity_ids = {e["id"] for e in entities}
+    assert edges[0]["source"] in note_ids
+    assert edges[0]["target"] in entity_ids
+
+
+def test_write_graph_json_writes_file(tmp_path: Path) -> None:
+    store = GraphStore(tmp_path / "km.db")
+    _simple_upsert(store, note_id="n1", entities=[_make_entity("redis", "Redis")])
+    store.close()
+
+    out = tmp_path / "sub" / "graph.json"
+    from km_exporter.graph import write_graph_json
+    assert write_graph_json(tmp_path / "km.db", out) is True
+    data = json.loads(out.read_text())
+    assert data["nodes"]["notes"][0]["note_id"] == "n1"
+    assert any(e["slug"] == "redis" for e in data["nodes"]["entities"])
