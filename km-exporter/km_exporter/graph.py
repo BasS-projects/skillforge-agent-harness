@@ -342,6 +342,13 @@ def rebuild_from_manifest(db_path: str | Path, manifest_path: str | Path) -> Non
                 ttl_days = candidate.get("ttl_days")
                 body = candidate.get("body", "")
 
+                # Defensively clean historical entries written before reasoning-
+                # block stripping existed, so the rebuilt graph shows clean labels.
+                from .extractor import _title_from_text, strip_reasoning_blocks
+                body = strip_reasoning_blocks(body)
+                if "<details" in title.lower() or "reasoning" in title.lower():
+                    title = _title_from_text(body, candidate.get("source_title") or "Untitled")
+
                 expires_at: str | None = None
                 if checked_at and ttl_days:
                     expires_at = _calc_expires_at(checked_at, int(ttl_days))

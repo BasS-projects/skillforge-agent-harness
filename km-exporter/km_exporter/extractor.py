@@ -91,6 +91,19 @@ def strip_ledger(text: str) -> str:
     return _LEDGER_RE.sub("", text).rstrip()
 
 
+# OpenWebUI wraps model reasoning in <details type="reasoning" ...>…</details>.
+# That HTML leaked into note bodies and titles (e.g. "<details type=reasoning…").
+_REASONING_RE = re.compile(
+    r'<details\b[^>]*\btype=(?:"|\')?reasoning\b.*?</details>',
+    re.DOTALL | re.IGNORECASE,
+)
+
+
+def strip_reasoning_blocks(text: str) -> str:
+    """Remove OpenWebUI <details type="reasoning">…</details> blocks."""
+    return _REASONING_RE.sub("", text).strip()
+
+
 def extract_candidates(export_data: Any, max_notes: int = 50) -> list[NoteCandidate]:
     log = logging.getLogger(__name__)
     candidates: list[NoteCandidate] = []
@@ -216,7 +229,7 @@ def _message_content(message: Any) -> str:
 
 def _candidate_from_text(text: str, chat_id: str, title: str, created_at: int | None, role: str = "assistant", user_id: str | None = None) -> NoteCandidate | None:
     ledger_entries = parse_ledger(text) if role == "assistant" else []
-    text_clean = strip_ledger(text)
+    text_clean = strip_reasoning_blocks(strip_ledger(text))
     clean, secret_count, too_sensitive = redact_secrets(text_clean.strip())
     if too_sensitive or len(clean) < 40:
         return None

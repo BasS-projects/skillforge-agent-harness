@@ -149,6 +149,21 @@ def test_candidate_without_private_tag() -> None:
     assert "private" not in candidate.tags
 
 
+def test_reasoning_block_stripped_from_body_and_title() -> None:
+    from km_exporter.extractor import strip_reasoning_blocks
+    raw = (
+        '<details type="reasoning" done="true" duration="6">\n'
+        "<summary>Thought for 6s</summary>\nlots of chain of thought here\n</details>\n"
+        "We decided to use LiteLLM as the model router for the stack."
+    )
+    assert "reasoning" not in strip_reasoning_blocks(raw)
+    candidate = _candidate_from_text(raw, "chat-r", "Chat", None)
+    assert candidate is not None
+    assert "<details" not in candidate.body
+    assert "reasoning" not in candidate.title.lower()
+    assert "LiteLLM" in candidate.body
+
+
 def test_candidate_carries_user_id() -> None:
     text = "We decided to use LiteLLM as the model router."
     candidate = _candidate_from_text(text, "chat-8", "Test", None, user_id="user-123")
