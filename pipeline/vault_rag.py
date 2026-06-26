@@ -58,6 +58,40 @@ def _strip_frontmatter(content: str) -> str:
 # --- Public Interface --------------------------------------------------------
 
 
+def _format_snippets(payload: dict) -> list[str]:
+    """Turn an OpenWebUI retrieval response into ``[Vault: title]\\nbody`` snippets.
+
+    The retrieval API returns parallel nested lists (one inner list per queried
+    collection)::
+
+        {"documents": [[doc0, doc1, ...]], "metadatas": [[meta0, meta1, ...]]}
+
+    Stale notes (``status: stale`` in the raw document) are dropped.
+    """
+    documents = payload.get("documents") or []
+    metadatas = payload.get("metadatas") or []
+    docs = documents[0] if documents and isinstance(documents[0], list) else []
+    metas = metadatas[0] if metadatas and isinstance(metadatas[0], list) else []
+
+    snippets: list[str] = []
+    for i, document in enumerate(docs):
+        if not isinstance(document, str):
+            continue
+        # Skip stale notes
+        if "status: stale" in document:
+            continue
+
+        meta = metas[i] if i < len(metas) and isinstance(metas[i], dict) else {}
+        filename = meta.get("name", "") if isinstance(meta, dict) else ""
+        fallback = filename or "Vault Note"
+
+        title = _parse_title(document, fallback)
+        body = _strip_frontmatter(document)
+        snippets.append(f"[Vault: {title}]\n{body}")
+
+    return snippets
+
+
 async def query_vault(
     client: httpx.AsyncClient,
     query: str,
@@ -82,8 +116,9 @@ async def query_vault(
     if not knowledge_id:
         return []
 
-    # ponytail: endpoint unverified; adjust if /api/v1/retrieval/query is correct
-    url = f"{base_url}/api/v1/knowledge/{knowledge_id}/query"
+    # Verified against OpenWebUI live API: the per-collection retrieval route
+    # (the /api/v1/knowledge/{id}/query route is 405). Response is nested lists.
+    url = f"{base_url}/api/v1/retrieval/query/collection"
     headers: dict[str, str] = {}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
@@ -91,7 +126,7 @@ async def query_vault(
     try:
         resp = await client.post(
             url,
-            json={"query": query, "k": max_results},
+            json={"collection_names": [knowledge_id], "query": query, "k": max_results},
             headers=headers,
         )
         resp.raise_for_status()
@@ -104,31 +139,4 @@ async def query_vault(
         log.warning("vault_rag: unexpected payload type %r; skipping", type(payload))
         return []
 
-    results_raw = payload.get("results", [])
-    if not isinstance(results_raw, list):
-        log.warning("query_vault: unexpected response shape: %r", type(results_raw))
-        return []
-
-    snippets: list[str] = []
-    for item in results_raw:
-        if not isinstance(item, dict):
-            continue
-
-        document = item.get("document", "")
-        if not isinstance(document, str):
-            continue
-
-        # Skip stale notes
-        if "status: stale" in document:
-            continue
-
-        metadata = item.get("metadata") or {}
-        filename = metadata.get("name", "") if isinstance(metadata, dict) else ""
-        fallback = filename or "Vault Note"
-
-        title = _parse_title(document, fallback)
-        body = _strip_frontmatter(document)
-
-        snippets.append(f"[Vault: {title}]\n{body}")
-
-    return snippets
+    return _format_snippets(payload)

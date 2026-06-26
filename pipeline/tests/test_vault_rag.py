@@ -57,9 +57,8 @@ async def test_query_vault_returns_formatted_results() -> None:
 
     def _handler(request: httpx.Request) -> httpx.Response:
         return _json_resp({
-            "results": [
-                {"document": content, "metadata": {"name": "my_note.md"}}
-            ]
+            "documents": [[content]],
+            "metadatas": [[{"name": "my_note.md"}]],
         })
 
     client = _client(_handler)
@@ -78,9 +77,8 @@ async def test_query_vault_stale_filtered() -> None:
 
     def _handler(request: httpx.Request) -> httpx.Response:
         return _json_resp({
-            "results": [
-                {"document": stale_content, "metadata": {"name": "old_note.md"}}
-            ]
+            "documents": [[stale_content]],
+            "metadatas": [[{"name": "old_note.md"}]],
         })
 
     client = _client(_handler)
@@ -97,9 +95,8 @@ async def test_query_vault_nonstale_included() -> None:
 
     def _handler(request: httpx.Request) -> httpx.Response:
         return _json_resp({
-            "results": [
-                {"document": fresh_content, "metadata": {"name": "fresh_note.md"}}
-            ]
+            "documents": [[fresh_content]],
+            "metadatas": [[{"name": "fresh_note.md"}]],
         })
 
     client = _client(_handler)
@@ -131,7 +128,7 @@ async def test_query_vault_empty_knowledge_id_skips_http() -> None:
 
     def _handler(request: httpx.Request) -> httpx.Response:
         called.append(request)
-        return _json_resp({"results": []})
+        return _json_resp({"documents": [[]], "metadatas": [[]]})
 
     client = _client(_handler)
     results = await vault_rag.query_vault(
@@ -169,9 +166,8 @@ async def test_query_vault_frontmatter_stripped() -> None:
 
     def _handler(request: httpx.Request) -> httpx.Response:
         return _json_resp({
-            "results": [
-                {"document": content, "metadata": {"name": "fm_note.md"}}
-            ]
+            "documents": [[content]],
+            "metadatas": [[{"name": "fm_note.md"}]],
         })
 
     client = _client(_handler)
