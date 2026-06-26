@@ -76,7 +76,7 @@ COMPACT_THRESHOLD_TOKENS = int(os.environ.get("COMPACT_THRESHOLD_TOKENS", "6000"
 COMPACT_RECENT_TURNS = int(os.environ.get("COMPACT_RECENT_TURNS", "6"))
 COMPACT_MAX_SUMMARY_TOKENS = int(os.environ.get("COMPACT_MAX_SUMMARY_TOKENS", "600"))
 FEYNMAN_TIMEOUT_SECONDS = float(os.environ.get("FEYNMAN_TIMEOUT_SECONDS", "90"))
-MAX_REQUEST_BYTES = int(os.environ.get("PIPELINE_MAX_REQUEST_BYTES", str(1024 * 1024)))
+MAX_REQUEST_BYTES = int(os.environ.get("PIPELINE_MAX_REQUEST_BYTES", str(16 * 1024 * 1024)))  # 16 MB: base64 images
 MAX_MESSAGES = int(os.environ.get("PIPELINE_MAX_MESSAGES", "100"))
 MAX_MESSAGE_CHARS = int(os.environ.get("PIPELINE_MAX_MESSAGE_CHARS", "100000"))
 MAX_TOTAL_MESSAGE_CHARS = int(os.environ.get("PIPELINE_MAX_TOTAL_MESSAGE_CHARS", "500000"))
@@ -411,7 +411,12 @@ async def call_assistant(
 # --- Request handling -------------------------------------------------------
 
 def last_user_message(messages: list[dict[str, Any]]) -> str:
-    return next((m.get("content") or "" for m in reversed(messages) if m.get("role") == "user"), "")
+    # Use _msg_text so multimodal content (a list of {type,text}/{type,image_url}
+    # parts) is flattened to its text — returning the raw list would crash
+    # downstream skill-prefix regex. Image parts still reach the assistant via
+    # the untouched messages list; only the text used for routing is extracted.
+    msg = next((m for m in reversed(messages) if m.get("role") == "user"), None)
+    return _msg_text(msg) if msg else ""
 
 
 def strip_messages_prefix(messages: list[dict[str, Any]], prefix_to_strip: str) -> list[dict[str, Any]]:
@@ -508,6 +513,19 @@ def _msg_text(msg: dict[str, Any]) -> str:
             p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text"
         )
     return ""
+
+
+def _has_image(msg: dict[str, Any]) -> bool:
+    """True if a message carries an image_url part (OpenAI multimodal)."""
+    content = msg.get("content")
+    if not isinstance(content, list):
+        return False
+    return any(isinstance(p, dict) and p.get("type") == "image_url" for p in content)
+
+
+def latest_user_has_image(messages: list[dict[str, Any]]) -> bool:
+    msg = next((m for m in reversed(messages) if m.get("role") == "user"), None)
+    return _has_image(msg) if msg else False
 
 
 def approx_tokens(messages: list[dict[str, Any]]) -> int:
@@ -741,11 +759,17 @@ async def run_prep(
     feynman_base = os.environ.get("FEYNMAN_API_BASE", "")
     will_delegate_feynman = will_delegate_to_feynman(skills, feynman_base)
 
+    # When the turn carries an image, the image IS the content. Skip all text
+    # retrieval (link/vault/search): the injected "use ONLY the sources below"
+    # focus header otherwise suppresses the model's attention to the image, and
+    # text-keyed retrieval on an image query returns irrelevant noise.
+    has_image = latest_user_has_image(messages)
+
     # Stage: link reader + vault RAG in parallel (both independent of each other)
     direct_url_results: list = []
     vault_results: list = []
 
-    if not will_delegate_feynman:
+    if not will_delegate_feynman and not has_image:
         run_link = link_reader.LINK_READER_ENABLED
         # Resolve the vault collection for THIS request (fail-closed per-user seam).
         vault_kid = vault_rag.resolve_vault_collection(payload)
@@ -771,7 +795,7 @@ async def run_prep(
                 vault_results = r if isinstance(r, list) else []
 
     # Stage: search/RAG (needs skills + direct_url_results from above)
-    if search_rag.SEARCH_RAG_ENABLED and not will_delegate_feynman:
+    if search_rag.SEARCH_RAG_ENABLED and not will_delegate_feynman and not has_image:
         yield ("status", "Searching the web…")
         try:
             retrieval_bundle = await search_rag.retrieve_for_message(
@@ -817,7 +841,10 @@ async def run_prep(
         auto_compacted_note=auto_compacted_note,
         tokens_in=tokens_in,
         user_msg_stripped=user_msg_stripped,
-        verifier_enabled=verifier_enabled,
+        # The verifier is text-only — on image turns it can't see the image, so
+        # it hallucinates "ungrounded" verdicts and triggers a correction pass
+        # that wrecks the vision answer. Disable it for image turns.
+        verifier_enabled=verifier_enabled and not has_image,
         requested_model=requested_model,
         sources_text=sources_text,
         vault_titles=vault_titles_from_results(vault_results),

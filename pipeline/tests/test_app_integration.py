@@ -164,3 +164,54 @@ def test_parse_skill_prefixes_invalid_prefix_falls_through() -> None:
     skills, rest = app.parse_skill_prefixes("@notareal thing")
     assert skills == []
     assert rest == "@notareal thing"
+
+
+# --- multimodal / vision: last_user_message must not crash on image content --
+
+def test_last_user_message_flattens_multimodal_text() -> None:
+    """A multimodal user message (list content) must return its text part,
+    not the raw list — otherwise parse_skill_prefixes regex crashes."""
+    messages = [{
+        "role": "user",
+        "content": [
+            {"type": "text", "text": "what is in this image?"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+        ],
+    }]
+    result = app.last_user_message(messages)
+    assert result == "what is in this image?"
+    # and the downstream regex path no longer raises
+    skills, rest = app.parse_skill_prefixes(result)
+    assert skills == []
+    assert rest == "what is in this image?"
+
+
+def test_last_user_message_image_only_yields_empty_text() -> None:
+    """Image-only message has no text part -> empty string (default general, no search)."""
+    messages = [{
+        "role": "user",
+        "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}],
+    }]
+    assert app.last_user_message(messages) == ""
+
+
+def test_last_user_message_plain_string_unchanged() -> None:
+    messages = [{"role": "user", "content": "hello"}]
+    assert app.last_user_message(messages) == "hello"
+
+
+def test_latest_user_has_image_detects_image_part() -> None:
+    messages = [
+        {"role": "user", "content": "earlier text"},
+        {"role": "assistant", "content": "ok"},
+        {"role": "user", "content": [
+            {"type": "text", "text": "what is this"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+        ]},
+    ]
+    assert app.latest_user_has_image(messages) is True
+
+
+def test_latest_user_has_image_false_for_text() -> None:
+    assert app.latest_user_has_image([{"role": "user", "content": "no image here"}]) is False
+    assert app.latest_user_has_image([{"role": "user", "content": [{"type": "text", "text": "x"}]}]) is False
