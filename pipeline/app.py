@@ -54,11 +54,11 @@ VERIFIER_PATH = PROMPTS_DIR / "verifier.md"
 VALID_SKILLS = {
     "general",
     # research bucket
-    "skeptical-research", "deep-research", "research-ops",
+    "skeptical-research", "deep-research",
     # architect bucket (big-picture design, not code writing)
     "architect", "architect-patterns", "product-design",
     # daily bucket
-    "article-writing", "caveman", "content-engine",
+    "article-writing", "content-engine",
 }
 SKILL_PREFIX_TOKEN_RE = re.compile(r"^@([a-zA-Z][a-zA-Z-]*)\b\s*", re.DOTALL)
 NATIVE_SKILL_MARKER_RE = re.compile(
@@ -66,7 +66,7 @@ NATIVE_SKILL_MARKER_RE = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 CLASSIFIER_LABEL_RE = re.compile(
-    r"\b(general|skeptical-research|deep-research|research-ops|architect|architect-patterns|product-design|article-writing|caveman|content-engine)\b",
+    r"\b(general|skeptical-research|deep-research|architect|architect-patterns|product-design|article-writing|content-engine)\b",
     re.IGNORECASE,
 )
 COMPACT_COMMAND_RE = re.compile(r"^/compact\b\s*(.*)$", re.IGNORECASE | re.DOTALL)
@@ -185,16 +185,14 @@ def strip_native_skill_messages(messages: list[dict[str, Any]]) -> list[dict[str
 async def classify_intent(text: str, client: httpx.AsyncClient) -> list[str]:
     """Call the classifier model. Fall back to ['general'] on any failure."""
     system = (
-        "Label the user's last message with one to three skill labels from: general, skeptical-research, deep-research, research-ops, architect, architect-patterns, product-design, article-writing, caveman, content-engine.\n"
+        "Label the user's last message with one to three skill labels from: general, skeptical-research, deep-research, architect, architect-patterns, product-design, article-writing, content-engine.\n"
         "- general: casual chat, brainstorming, opinions, anything that does not fit the others\n"
         "- skeptical-research: needs current facts, citations, web evidence, comparing/buying/verifying decisions\n"
         "- deep-research: user wants broad multi-source synthesis on an open topic (market scan, literature review)\n"
-        "- research-ops: user wants the operator to classify the research need and pick the right lane\n"
         "- architect: system/solution design, technology choice, capacity planning, ADRs, top-level tradeoffs\n"
         "- architect-patterns: backend component shape, layering, contracts, API topology, data flow\n"
         "- product-design: PRD -> capability, non-goals, handoff, what to build for users\n"
         "- article-writing: drafting/polishing long-form content (blog, essay, guide, newsletter)\n"
-        "- caveman: user wants terse, compressed, minimal-token output\n"
         "- content-engine: adapting source material into platform-native content (X, LinkedIn, newsletter, video)\n"
         "Return ONLY comma-separated labels, no explanation. Prefer one label unless multiple skill packs are clearly useful."
     )

@@ -83,7 +83,7 @@ Keep existing behavior:
 
 Search should run when at least one of these is true:
 
-- The resolved skill is `skeptical-research`, `deep-research`, or `research-ops`.
+- The resolved skill is `skeptical-research` or `deep-research`.
 - The user explicitly used a research skill prefix.
 - The classifier selected a research skill.
 - The user asks about freshness-sensitive facts, such as price, version, release, availability, benchmark, current model status, GitHub packages, Hugging Face models, policies, provider details, or recent technical claims.

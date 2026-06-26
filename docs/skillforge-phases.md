@@ -32,7 +32,7 @@ Source type inference and TTL table live in `search_rag.py` (`infer_source_type(
 Ledger is only appended when `used_urls` is non-empty (actual sources). Ungrounded answers get no ledger.
 
 **Search trigger:** `should_search()` in `search_rag.py` fires on freshness-keyword regex or research
-skills (`@skeptical-research`, `@deep-research`, `@research-ops`). Plain questions without those
+skills (`@skeptical-research`, `@deep-research`). Plain questions without those
 signals do not trigger search.
 
 ### km-exporter side (`km-exporter/`)

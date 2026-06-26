@@ -154,7 +154,7 @@ def should_search(user_text: str, skills: list[str]) -> bool:
     if not SEARCH_RAG_ENABLED:
         return False
 
-    if any(skill in skills for skill in ["skeptical-research", "deep-research", "research-ops"]):
+    if any(skill in skills for skill in ["skeptical-research", "deep-research"]):
         return True
 
     if _FRESHNESS_REGEX.search(user_text):

@@ -311,9 +311,6 @@ class TestShouldSearch:
     def test_deep_research_triggers(self) -> None:
         assert search_rag.should_search("hello", ["deep-research"]) is True
 
-    def test_research_ops_triggers(self) -> None:
-        assert search_rag.should_search("hello", ["research-ops"]) is True
-
     def test_freshness_wording_triggers(self) -> None:
         assert search_rag.should_search("what is the latest version of pytorch", ["general"]) is True
 

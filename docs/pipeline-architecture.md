@@ -91,12 +91,10 @@ Persists in `openwebui-data` Docker volume. Untouched by the pipeline change. Se
 | default    | `general`               | `imported`       | `prompts/skills/general.md`             | base behavior, no overlay |
 | research   | `skeptical-research`    | `admin-written`  | `prompts/skills/skeptical-research.md`  | evidence-driven, citation discipline, source ranking |
 | research   | `deep-research`         | `imported`       | `prompts/skills/deep-research.md`       | broad multi-source synthesis on an open topic |
-| research   | `research-ops`          | `imported`       | `prompts/skills/research-ops.md`        | operator that classifies the ask and picks the lane |
 | architect  | `architect`             | `imported`       | `prompts/skills/architect.md`           | system/solution design, ADRs, top-level tradeoffs |
 | architect  | `architect-patterns`    | `imported`       | `prompts/skills/architect-patterns.md`  | backend component shape, layering, contracts |
 | architect  | `product-design`        | `imported`       | `prompts/skills/product-design.md`      | PRD -> capability, non-goals, handoff |
 | daily      | `article-writing`       | `imported`       | `prompts/skills/article-writing.md`     | long-form content, real voice, proof not adjectives |
-| daily      | `caveman`               | `imported`       | `prompts/skills/caveman.md`             | ultra-compressed replies |
 | daily      | `content-engine`        | `imported`       | `prompts/skills/content-engine.md`      | adapt source material into platform-native content |
 
 `prompts/assistant-system.md` is the compacted local-first/evidence-first base prompt (~570 words, terse). It lists the available skills so the user sees them in every chat reply and states the conflict-resolution rules (base prompt > skill pack; retrieved evidence > skill pack; explicit `@skill` override wins for routing only). Multiple native skill markers or multiple leading `@skill` prefixes can combine packs. Adding a new skill = drop a new `.md` in `prompts/skills/`, then update the label set in `pipeline/app.py` (`VALID_SKILLS` + the classifier system prompt in `classify_intent`) and the origin tag in `openwebui/seed_skills.py`.

@@ -28,6 +28,18 @@ Run after adding, editing, or deleting a skill file:
 docker compose exec openwebui python /app/seed_skills.py
 ```
 
+`seed_skills.py` is idempotent and **prunes**: skills tagged `pipeline-skill`
+that are no longer in its `SKILLS` list are deleted from the picker, so removing
+a skill cleans up automatically.
+
+⚠️ **Bind-mount gotcha:** `seed_skills.py` and `cleanup_functions.py` are mounted
+as single files (`./openwebui/X.py:/app/X.py:ro`). Editing one on the host
+replaces its inode and breaks the running container's mount (`ls` reports "No
+such file"). After editing either script, recreate openwebui before exec'ing it:
+```bash
+docker compose up -d --force-recreate openwebui
+```
+
 Verify by counting rows in OpenWebUI's SQLite DB directly (seed_skills.py writes to the `skill` table):
 ```bash
 docker compose exec openwebui python3 -c "
@@ -97,7 +109,7 @@ docker compose logs pipeline --tail=3 | grep "skills="
 
 ## Verify skill search trigger
 
-Skills that should trigger search: `skeptical-research`, `deep-research`, `research-ops`.
+Skills that should trigger search: `skeptical-research`, `deep-research`.
 
 ```bash
 MASTER_KEY=$(grep -E '^LITELLM_MASTER_KEY=' .env | head -1 | cut -d= -f2- | tr -d ' ')

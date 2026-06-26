@@ -75,12 +75,10 @@ Current skill ids and OpenWebUI origin tags:
 general: imported
 skeptical-research: admin-written
 deep-research: imported
-research-ops: imported
 architect: imported
 architect-patterns: imported
 product-design: imported
 article-writing: imported
-caveman: imported
 content-engine: imported
 ```
 

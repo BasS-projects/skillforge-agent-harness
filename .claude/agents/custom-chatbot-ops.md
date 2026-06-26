@@ -184,4 +184,4 @@ Wait 30s and check again — it retries. Or: `docker compose restart km-exporter
 Check `searxng/settings.yml` engines list. Restart SearXNG: `docker compose restart searxng`.
 
 **Search not triggering in pipeline:**
-Search only fires on freshness keywords (`latest`, `version`, `current`, `release`, `price`, `model`, etc.) or when using `@skeptical-research`, `@deep-research`, `@research-ops`. Plain questions don't trigger search.
+Search only fires on freshness keywords (`latest`, `version`, `current`, `release`, `price`, `model`, etc.) or when using `@skeptical-research`, `@deep-research`. Plain questions don't trigger search.

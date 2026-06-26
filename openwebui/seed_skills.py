@@ -28,9 +28,7 @@ SKILLS = [
     ("product-design", "Product Design", "PRD -> capability, non-goals, handoff."),
     ("skeptical-research", "Skeptical Research", "Citations, current facts, comparing/buying/verifying decisions."),
     ("deep-research", "Deep Research", "Broad multi-source synthesis on an open topic."),
-    ("research-ops", "Research Ops", "Operator that classifies the research ask and picks the right lane."),
     ("article-writing", "Article Writing", "Long-form content with real voice."),
-    ("caveman", "Caveman", "Ultra-compressed replies."),
     ("content-engine", "Content Engine", "Adapt source material into platform-native content."),
     ("general", "General", "Default behavior, no overlay."),
 ]
@@ -112,6 +110,18 @@ def main() -> int:
                 (skill_id, admin_id, title, description, content, meta, 1, now, now),
             )
             print(f"  inserted native skill: {skill_id}")
+
+        # Prune pipeline-managed skills that no longer exist in SKILLS, so a
+        # removed skill (e.g. caveman) stops cluttering the picker. Scoped to
+        # rows tagged "pipeline-skill" so user-created native skills are untouched.
+        managed_ids = [s[0] for s in SKILLS]
+        placeholders = ",".join("?" for _ in managed_ids)
+        cursor.execute(
+            f"DELETE FROM skill WHERE meta LIKE '%pipeline-skill%' AND id NOT IN ({placeholders})",
+            managed_ids,
+        )
+        if cursor.rowcount:
+            print(f"  pruned {cursor.rowcount} orphaned pipeline skill(s)")
 
         conn.commit()
     finally:

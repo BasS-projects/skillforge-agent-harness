@@ -255,13 +255,13 @@ In this mode OpenWebUI still talks only to `http://pipeline:8000/v1`. The pipeli
 
 ## Skill Packs
 
-The pipeline ships with 10 skill packs organized in 3 buckets plus a default. Source of truth is `prompts/skills/*.md` (system-prompt fragments the pipeline prepends to `prompts/assistant-system.md`).
+The pipeline ships with 8 skill packs organized in 3 buckets plus a default. Source of truth is `prompts/skills/*.md` (system-prompt fragments the pipeline prepends to `prompts/assistant-system.md`). Only standalone domain skills are selectable — internal ops/modes (e.g. terse-output styling, research-lane routing) are not exposed as skills.
 
 | Bucket    | Skills |
 |-----------|--------|
-| research  | `@skeptical-research`, `@deep-research`, `@research-ops` |
+| research  | `@skeptical-research`, `@deep-research` |
 | architect | `@architect`, `@architect-patterns`, `@product-design` |
-| daily     | `@article-writing`, `@caveman`, `@content-engine` |
+| daily     | `@article-writing`, `@content-engine` |
 | default   | `@general` |
 
 There is no skill that writes code. The architect bucket is design-only; the assistant is told to redirect code-writing requests to a separate tool.
