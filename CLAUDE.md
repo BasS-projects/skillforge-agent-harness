@@ -64,9 +64,20 @@ Single FastAPI app. Key responsibilities:
 - **Search/RAG**: when `SEARCH_RAG_ENABLED`, queries SearXNG, heuristically ranks, deep-fetches top results, optionally reranks
 - **Hermes forwarding**: requests for `hermes-agent` are enriched then forwarded to `host.docker.internal:8642`
 - **Compaction**: `/compact` command or auto-trigger at `COMPACT_THRESHOLD_TOKENS` summarises old turns
-- **Verifier**: appends `[VERIFIED]`/`[UNVERIFIED]` tags to assistant responses
+- **Verifier**: checks the answer (focus, grounding, integrity/garbled, language) and appends an emoji verdict tag (`✅ verified` / `⚠️ unverified` / `🔕 verifier off`). On `pass: false` with a `required_fix`, the pipeline runs **one correction pass** (re-asks the assistant with the problems, then re-verifies) on both the streaming and JSON paths.
 
 Prompts live in `prompts/` (mounted read-only). Skills are `prompts/skills/*.md`. Adding a new skill requires: adding the `.md` file, adding its name to `VALID_SKILLS` in `app.py`, and adding it to `CLASSIFIER_LABEL_RE`.
+
+### ⚠️ Two meanings of "skill" — do not conflate
+
+| Term | What it is | Location | In the running pipeline? |
+|------|-----------|----------|--------------------------|
+| **Pipeline skill pack** | LLM routing persona (`architect`, `deep-research`, `general`, …) | `prompts/skills/*.md`, wired via `VALID_SKILLS` / `CLASSIFIER_LABEL_RE` / `classify_intent` in `app.py` | ✅ YES — routes LLM behavior at runtime |
+| **Claude Code agent** | Dev tooling a developer invokes to operate the stack (`custom-chatbot-ops`, `km-ops`, `skill-ops`) | `.claude/agents/*.md` | ❌ NO — never loaded by the pipeline |
+
+Rule: pipeline skill packs route LLM behavior and live in `prompts/skills/`. `.claude/agents/*` are dev tooling and never run inside the pipeline. When asked whether "the skills work," clarify which sense is meant.
+
+Skill resolution is three-tier (`run_prep` in `app.py`): `@skill` prefix → native OpenWebUI marker → classifier fallback. **Gotcha:** `parse_skill_prefixes` must return `[]` (not `["general"]`) when no prefix is present, otherwise the `if prefix_skills:` branch short-circuits and the classifier tier becomes dead code (every request silently routes to `general`). Regression-tested in `tests/test_app_integration.py`.
 
 ### LiteLLM (`litellm/config.yaml`)
 

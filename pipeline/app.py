@@ -141,7 +141,10 @@ def parse_skill_prefixes(text: str) -> tuple[list[str], str]:
             break
         skills.append(skill)
         rest = rest[match.end():]
-    return dedupe_skills(skills), rest
+    # Only dedupe when prefixes were actually found. dedupe_skills([]) returns
+    # ["general"], which would make the no-prefix case truthy and short-circuit
+    # the classifier router in run_prep — leave it empty so resolution falls through.
+    return (dedupe_skills(skills) if skills else []), rest
 
 
 def find_native_skill_markers(messages: list[dict[str, Any]]) -> list[str]:

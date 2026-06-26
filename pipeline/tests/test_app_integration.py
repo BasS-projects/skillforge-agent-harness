@@ -141,3 +141,26 @@ def test_format_skips_failed_sources_among_ok() -> None:
     assert "kept" in out
     assert "https://bad.example/" not in out
     assert "http 500" not in out
+
+
+# --- parse_skill_prefixes: classifier router must not be short-circuited -----
+
+def test_parse_skill_prefixes_returns_empty_without_prefix() -> None:
+    """No @prefix must yield [] (falsy) so run_prep falls through to the
+    classifier. Regression: dedupe_skills([]) returns ['general'], which made
+    the no-prefix case truthy and made classify_intent dead code."""
+    skills, rest = app.parse_skill_prefixes("write a blog post about routines")
+    assert skills == []
+    assert rest == "write a blog post about routines"
+
+
+def test_parse_skill_prefixes_dedupes_when_present() -> None:
+    skills, rest = app.parse_skill_prefixes("@architect @architect design a cache")
+    assert skills == ["architect"]
+    assert rest == "design a cache"
+
+
+def test_parse_skill_prefixes_invalid_prefix_falls_through() -> None:
+    skills, rest = app.parse_skill_prefixes("@notareal thing")
+    assert skills == []
+    assert rest == "@notareal thing"
