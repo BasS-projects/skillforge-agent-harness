@@ -220,10 +220,10 @@ def test_latest_user_has_image_false_for_text() -> None:
     assert app.latest_user_has_image([{"role": "user", "content": [{"type": "text", "text": "x"}]}]) is False
 
 
-async def test_run_prep_image_turn_skips_retrieval_and_verifier(monkeypatch) -> None:
-    """Regression: an image turn must skip vault/search/link retrieval AND
-    disable the verifier (it's text-only). Pins the exact behavior that broke
-    vision answers into 'no image provided'."""
+async def test_run_prep_image_turn_skips_retrieval_and_flags_vision(monkeypatch) -> None:
+    """Regression: an image turn must skip vault/search/link retrieval and set
+    has_image (which gates the correction pass + verifier vision-mode). Pins the
+    wiring whose absence broke vision answers into 'no image provided'."""
     # Make vault appear enabled so we can prove it is NOT queried on image turns.
     monkeypatch.setattr(vault_rag, "VAULT_MULTI_USER", False)
     monkeypatch.setattr(vault_rag, "VAULT_KNOWLEDGE_ID", "kb-test")
@@ -255,7 +255,7 @@ async def test_run_prep_image_turn_skips_retrieval_and_verifier(monkeypatch) -> 
     await client.aclose()
 
     assert prep is not None
-    assert prep.verifier_enabled is False          # verifier disabled on image turns
+    assert prep.has_image is True                  # drives correction-skip + vision-mode verifier
     assert prep.sources_text == ""                 # no sources injected
     assert prep.vault_titles == []                 # no vault citation
     assert vault_hits == []                         # vault was never queried

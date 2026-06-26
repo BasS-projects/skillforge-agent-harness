@@ -308,7 +308,7 @@ def parse_verifier_output(raw: str) -> dict[str, Any]:
 
 
 async def run_verifier(
-    user_msg: str, answer_msg: str, client: httpx.AsyncClient, sources_text: str = ""
+    user_msg: str, answer_msg: str, client: httpx.AsyncClient, sources_text: str = "",
 ) -> dict[str, Any]:
     # Give the verifier the same grounding sources the assistant saw, so its
     # grounding check (#3) can actually run. Without this it sees only the
@@ -499,6 +499,7 @@ class PrepContext:
     sources_text: str                   # final merged context text (web + vault); guards ledger logic
     vault_titles: list[str]             # titles of vault notes injected this turn (for citation footer)
     skill_provenance_enabled: bool      # per-user toggle for the AI-skill provenance tag
+    has_image: bool                     # latest user turn carries an image (vision mode)
 
 
 # --- Context sizing + compaction --------------------------------------------
@@ -841,14 +842,12 @@ async def run_prep(
         auto_compacted_note=auto_compacted_note,
         tokens_in=tokens_in,
         user_msg_stripped=user_msg_stripped,
-        # The verifier is text-only — on image turns it can't see the image, so
-        # it hallucinates "ungrounded" verdicts and triggers a correction pass
-        # that wrecks the vision answer. Disable it for image turns.
-        verifier_enabled=verifier_enabled and not has_image,
+        verifier_enabled=verifier_enabled,
         requested_model=requested_model,
         sources_text=sources_text,
         vault_titles=vault_titles_from_results(vault_results),
         skill_provenance_enabled=read_skill_provenance_toggle(payload),
+        has_image=has_image,
     ))
 
 
@@ -1090,7 +1089,11 @@ async def _chat_completions_stream(
 
             # Verifier + one correction pass (appended to stream if answer fails)
             verdict: dict[str, Any] = {"pass": True, "problems": [], "required_fix": ""}
-            if prep_ctx.verifier_enabled and answer_buffer:
+            # Skip the verifier on image turns: it's text-only, so it can't see
+            # the image and won't reliably honor a "skip grounding" instruction
+            # (it still flags "no image"), producing noisy verdicts. A correction
+            # pass on a vision answer also degrades it (the original bug).
+            if prep_ctx.verifier_enabled and not prep_ctx.has_image and answer_buffer:
                 verdict = await run_verifier(prep_ctx.user_msg_stripped, answer_buffer, client, prep_ctx.sources_text)
                 if not verdict["pass"] and verdict.get("required_fix"):
                     problems_text = "\n".join(f"- {p}" for p in verdict.get("problems", []))
@@ -1116,7 +1119,7 @@ async def _chat_completions_stream(
                         log.warning("stream correction pass failed: %s", exc)
 
             # Footer chunk: verdict · token count · search info
-            verdict_tag = render_verdict_tag(prep_ctx.verifier_enabled, verdict)
+            verdict_tag = "🖼 vision" if prep_ctx.has_image else render_verdict_tag(prep_ctx.verifier_enabled, verdict)
             search_tag = ""
             if prep_ctx.retrieval_bundle is not None:
                 s_on = "on" if prep_ctx.retrieval_bundle.search_used else "off"
@@ -1270,7 +1273,7 @@ async def chat_completions(request: Request) -> Response:
 
         # Verifier + one correction pass
         verdict = {"pass": True, "problems": [], "required_fix": ""}
-        if prep_ctx.verifier_enabled:
+        if prep_ctx.verifier_enabled and not prep_ctx.has_image:
             verdict = await run_verifier(prep_ctx.user_msg_stripped, answer, client, prep_ctx.sources_text)
             if not verdict["pass"] and verdict.get("required_fix"):
                 problems_text = "\n".join(f"- {p}" for p in verdict.get("problems", []))
@@ -1306,7 +1309,7 @@ async def chat_completions(request: Request) -> Response:
             answer = attach_source_ledger(answer, used_urls)
 
     # Tag: verdict · token count · auto-compact note
-    verdict_tag = render_verdict_tag(prep_ctx.verifier_enabled, verdict)
+    verdict_tag = "🖼 vision" if prep_ctx.has_image else render_verdict_tag(prep_ctx.verifier_enabled, verdict)
     search_tag = ""
     if prep_ctx.retrieval_bundle is not None:
         s_on = "on" if prep_ctx.retrieval_bundle.search_used else "off"
