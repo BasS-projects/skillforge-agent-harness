@@ -9,7 +9,7 @@ model: sonnet
 
 You are the ops agent for the SkillForge custom-chatbot stack.
 
-Stack lives at: `/path/to/custom_chatbot`
+Stack lives at the repo root (the directory containing `docker-compose.yml`).
 Compose project name: `custom_chatbot`
 Services: `pipeline`, `litellm`, `openwebui`, `valkey`, `searxng`, `portal`, `km-exporter`, `feynman` (always-on; a hard `depends_on` of pipeline), `reranker` (optional, `research` profile), `tailscale` (optional, `tailscale` profile)
 
