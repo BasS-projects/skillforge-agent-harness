@@ -79,6 +79,24 @@ def test_two_decision_notes_qualify(tmp_path: Path) -> None:
     assert sc.dominant_type == "decision"
 
 
+def test_opted_out_chat_is_skipped(tmp_path: Path) -> None:
+    """A chat in opted_out (contained /learn off) produces no skill candidate."""
+    candidates = [
+        _make_candidate(note_id="aaa111aaa111", source_chat_id="chat-1", note_type="decision"),
+        _make_candidate(note_id="bbb222bbb222", source_chat_id="chat-1", note_type="decision"),
+    ]
+    result = detect_skill_candidates(
+        candidates=candidates,
+        written_paths=[],
+        vault_path=tmp_path,
+        state={},
+        min_notes=2,
+        min_score=3,
+        opted_out={"chat-1"},
+    )
+    assert result == []
+
+
 def test_three_note_typed_notes_score_too_low(tmp_path: Path) -> None:
     """Session with 3 'note' typed notes (score=0) does not qualify."""
     candidates = [

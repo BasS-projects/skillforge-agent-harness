@@ -125,6 +125,25 @@ def extract_candidates(export_data: Any, max_notes: int = 50) -> list[NoteCandid
     return _dedupe(candidates)
 
 
+_NOLEARN_RE = re.compile(r"(?im)^\s*/learn\s+off\b")
+
+
+def nolearn_chat_ids(export_data: Any) -> set[str]:
+    """Return chat_ids whose conversation contains a ``/learn off`` command.
+
+    Skill suggestion skips these chats (the user opted this conversation out of
+    skill-learning). Note extraction is unaffected.
+    """
+    out: set[str] = set()
+    for chat in _iter_chats(export_data):
+        cid = _chat_id(chat)
+        for _role, text in _iter_message_text(chat):
+            if _NOLEARN_RE.search(text):
+                out.add(cid)
+                break
+    return out
+
+
 def _iter_chats(export_data: Any) -> Iterable[dict[str, Any]]:
     if isinstance(export_data, list):
         for item in export_data:

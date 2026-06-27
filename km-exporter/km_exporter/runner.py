@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 from .config import Settings
-from .extractor import extract_candidates
+from .extractor import extract_candidates, nolearn_chat_ids
 from .openwebui import OpenWebUIClient
 from .suggester import detect_skill_candidates, write_skill_candidates
 from .writer import load_state, save_state, write_notes
@@ -52,9 +52,11 @@ def run_once(settings: Settings) -> dict:
     suggested: list[dict[str, str]] = []
     if settings.skill_suggest_enabled:
         try:
+            opted_out = nolearn_chat_ids(export_data)
             skill_candidates = detect_skill_candidates(
                 candidates, written, settings.vault_path, state,
                 settings.skill_min_notes, settings.skill_min_score,
+                opted_out=opted_out,
             )
             if skill_candidates:
                 suggested_paths = write_skill_candidates(

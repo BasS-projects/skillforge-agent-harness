@@ -149,6 +149,20 @@ def test_candidate_without_private_tag() -> None:
     assert "private" not in candidate.tags
 
 
+def test_nolearn_chat_ids_detects_learn_off() -> None:
+    from km_exporter.extractor import nolearn_chat_ids
+    export = [
+        {"id": "chat-keep", "chat": {"history": {"messages": {
+            "m1": {"role": "user", "content": "We decided to use Redis for caching."},
+        }}}},
+        {"id": "chat-optout", "chat": {"history": {"messages": {
+            "m1": {"role": "user", "content": "great answer"},
+            "m2": {"role": "user", "content": "/learn off"},
+        }}}},
+    ]
+    assert nolearn_chat_ids(export) == {"chat-optout"}
+
+
 def test_reasoning_block_stripped_from_body_and_title() -> None:
     from km_exporter.extractor import strip_reasoning_blocks
     raw = (

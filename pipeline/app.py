@@ -50,6 +50,12 @@ ASSISTANT_DISPLAY_NAME = os.environ.get(
 PROMPTS_DIR = Path(os.environ.get("PROMPTS_DIR", "/app/prompts"))
 SKILLS_DIR = PROMPTS_DIR / "skills"
 ASSISTANT_BASE_PATH = PROMPTS_DIR / "assistant-system.md"
+SOUL_PATH = Path(os.environ.get("SOUL_PATH", str(PROMPTS_DIR / "SOUL.md")))
+
+# Portal (knowledge-graph viewer): public URL for the user-facing /graph link;
+# internal URL the pipeline uses to read graph.json for live counts.
+PORTAL_PUBLIC_URL = os.environ.get("PORTAL_PUBLIC_URL", "http://localhost:3010").rstrip("/")
+PORTAL_INTERNAL_URL = os.environ.get("PORTAL_INTERNAL_URL", "http://portal:8000").rstrip("/")
 VERIFIER_PATH = PROMPTS_DIR / "verifier.md"
 
 VALID_SKILLS = {
@@ -99,7 +105,26 @@ def load_prompts() -> tuple[str, str, dict[str, str]]:
     return base, verifier, skills
 
 
+def load_soul() -> str:
+    """Load the optional user SOUL.md (personal context). Empty if absent/blank.
+
+    Comment lines (``<!-- … -->`` and lines starting with ``#``-only headers are
+    kept; only an all-blank/all-comment file is treated as empty so the template
+    ships inert. Loaded once at startup; edit + ./refresh.sh pipeline to apply.
+    """
+    try:
+        raw = SOUL_PATH.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    # Strip HTML-comment template scaffolding to decide if there's real content.
+    without_comments = re.sub(r"<!--.*?-->", "", raw, flags=re.DOTALL).strip()
+    return raw.strip() if without_comments else ""
+
+
 BASE_PROMPT, VERIFIER_PROMPT, SKILL_PROMPTS = load_prompts()
+SOUL_PROMPT = load_soul()
+if SOUL_PROMPT:
+    log.info("loaded SOUL.md (%d chars)", len(SOUL_PROMPT))
 
 
 def dedupe_skills(skills: list[str]) -> list[str]:
@@ -115,6 +140,13 @@ def dedupe_skills(skills: list[str]) -> list[str]:
     return out or ["general"]
 
 
+def _with_soul(prompt: str) -> str:
+    """Append the user's SOUL context as a marked section, if set."""
+    if not SOUL_PROMPT:
+        return prompt
+    return f"{prompt}\n\n---\n\n## User Context (SOUL)\n\n{SOUL_PROMPT}"
+
+
 def compose_system_prompt(skills: list[str]) -> str:
     selected = dedupe_skills(skills)
     fragments = [
@@ -123,8 +155,8 @@ def compose_system_prompt(skills: list[str]) -> str:
         if SKILL_PROMPTS.get(skill, "").strip()
     ]
     if not fragments:
-        return BASE_PROMPT
-    return f"{BASE_PROMPT}\n\n---\n\n" + "\n\n---\n\n".join(fragments)
+        return _with_soul(BASE_PROMPT)
+    return _with_soul(f"{BASE_PROMPT}\n\n---\n\n" + "\n\n---\n\n".join(fragments))
 
 
 # --- Skill resolution -------------------------------------------------------
@@ -547,6 +579,62 @@ def is_compact_command(text: str) -> bool:
     return bool(COMPACT_COMMAND_RE.match(text.strip()))
 
 
+# --- Slash commands (canned, no LLM call) -----------------------------------
+
+HELP_TEXT = (
+    "**Available commands**\n\n"
+    "- `/help` — show this list\n"
+    "- `/graph` — open your knowledge graph\n"
+    "- `/learn off` — stop learning skills from *this* conversation\n"
+    "- `/learn on` — resume learning skills from this conversation\n"
+    "- `/compact` — summarise older turns to free up context\n\n"
+    "_Tip: for a chat that should leave no trace at all (no notes, no memory, no "
+    "skills), use OpenWebUI's **Temporary Chat** instead._"
+)
+LEARN_OFF_TEXT = (
+    "🚫 **Skill-learning disabled for this conversation.**\n\n"
+    "The knowledge exporter will skip this chat when it drafts new skills (it keys "
+    "off the `/learn off` you just sent). Notes/memory from other chats are "
+    "unaffected. To leave no trace at all, use a Temporary Chat."
+)
+LEARN_ON_TEXT = (
+    "✅ **Skill-learning re-enabled for this conversation.**\n\n"
+    "Note: a single `/learn off` anywhere in this chat still opts it out — start a "
+    "fresh chat if you want a clean slate."
+)
+
+
+async def _graph_command_text(client: "httpx.AsyncClient") -> str:
+    link = f"{PORTAL_PUBLIC_URL}/graph.html"
+    counts = ""
+    try:
+        resp = await client.get(f"{PORTAL_INTERNAL_URL}/graph/graph.json", timeout=5.0)
+        if resp.status_code == 200:
+            data = resp.json()
+            nodes = data.get("nodes") or {}
+            n = len(nodes.get("entities") or []) + len(nodes.get("notes") or [])
+            e = len(data.get("edges") or [])
+            counts = f" — {n} nodes, {e} links"
+    except Exception:
+        pass
+    return f"🕸️ **[Open your Knowledge Graph]({link})**{counts}"
+
+
+def slash_command_name(text: str) -> str | None:
+    """Return the slash command for a message, or None. /compact handled separately."""
+    t = text.strip()
+    low = t.lower()
+    if t == "/" or low == "/help":
+        return "help"
+    if low == "/graph":
+        return "graph"
+    if re.match(r"^/learn\s+off\b", low):
+        return "learn-off"
+    if re.match(r"^/learn\s+on\b", low):
+        return "learn-on"
+    return None
+
+
 _GARBLED_PATTERNS = re.compile(
     "�"                          # Unicode replacement char
     r"|Ã[\x80-\xbf]"                  # UTF-8 two-byte mojibake
@@ -902,6 +990,29 @@ async def _sse_from_text(chunk_id: str, model: str, text: str) -> AsyncIterator[
     yield "data: [DONE]\n\n"
 
 
+def _canned_response(text: str, want_stream: bool, tokens_in: int):
+    """Build a JSON or streaming Response carrying a fixed assistant message
+    (used by slash commands — no LLM call)."""
+    cid = f"chatcmpl-pipeline-{int(time.time() * 1000)}"
+    if want_stream:
+        async def _gen() -> AsyncIterator[str]:
+            async for chunk in _sse_from_text(cid, ASSISTANT_MODEL, text):
+                yield chunk
+        return StreamingResponse(
+            _gen(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+    return JSONResponse({
+        "id": cid,
+        "object": "chat.completion",
+        "created": int(time.time()),
+        "model": ASSISTANT_MODEL,
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": tokens_in, "completion_tokens": 0, "total_tokens": tokens_in},
+    })
+
+
 async def _stream_assistant(
     requested_model: str,
     messages: list[dict[str, Any]],
@@ -1196,6 +1307,21 @@ async def chat_completions(request: Request) -> Response:
     t0 = time.perf_counter()
     tokens_in = approx_tokens(messages)
     want_stream = bool(payload.get("stream"))
+
+    # --- Slash commands (canned, no LLM call) ---
+    cmd = slash_command_name(user_msg_full)
+    if cmd is not None:
+        if cmd == "graph":
+            async with httpx.AsyncClient() as client:
+                text = await _graph_command_text(client)
+        elif cmd == "learn-off":
+            text = LEARN_OFF_TEXT
+        elif cmd == "learn-on":
+            text = LEARN_ON_TEXT
+        else:  # help
+            text = HELP_TEXT
+        log.info("cmd=%s", cmd)
+        return _canned_response(text, want_stream, tokens_in)
 
     # --- /compact: short-circuit, return summary as the assistant reply ---
     if is_compact_command(user_msg_full):

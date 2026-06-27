@@ -33,9 +33,13 @@ def detect_skill_candidates(
     state: dict,
     min_notes: int,
     min_score: int,
+    opted_out: set[str] = frozenset(),
 ) -> list[SkillCandidate]:
-    """Group candidates by source_chat_id and return sessions that qualify as skill candidates."""
-    already_suggested = set(state.get("suggested_chat_ids", []))
+    """Group candidates by source_chat_id and return sessions that qualify as skill candidates.
+
+    Chats in *opted_out* (those containing a ``/learn off`` command) are skipped.
+    """
+    already_suggested = set(state.get("suggested_chat_ids", [])) | set(opted_out)
 
     # Group candidates by chat session
     groups: dict[str, list[NoteCandidate]] = {}
