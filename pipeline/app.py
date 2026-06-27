@@ -1204,30 +1204,13 @@ async def _chat_completions_stream(
             # the image and won't reliably honor a "skip grounding" instruction
             # (it still flags "no image"), producing noisy verdicts. A correction
             # pass on a vision answer also degrades it (the original bug).
+            # Verify for the footer tag only. NO correction pass on the streaming
+            # path: the original answer is already streamed and can't be retracted,
+            # so appending a rewrite duplicates the answer (the reported bug). The
+            # non-stream JSON path still corrects in place; a failing answer here
+            # just gets a ⚠️ unverified tag with the required fix.
             if prep_ctx.verifier_enabled and not prep_ctx.has_image and answer_buffer:
                 verdict = await run_verifier(prep_ctx.user_msg_stripped, answer_buffer, client, prep_ctx.sources_text)
-                if not verdict["pass"] and verdict.get("required_fix"):
-                    problems_text = "\n".join(f"- {p}" for p in verdict.get("problems", []))
-                    correction_messages = [
-                        *prep_ctx.messages,
-                        {"role": "assistant", "content": answer_buffer},
-                        {
-                            "role": "user",
-                            "content": (
-                                f"Your previous answer has problems:\n{problems_text}\n\n"
-                                f"Required fix: {verdict['required_fix']}\n\nPlease rewrite your answer correcting these issues."
-                            ),
-                        },
-                    ]
-                    try:
-                        corrected = await call_assistant(
-                            prep_ctx.requested_model, correction_messages, prep_ctx.system_prompt, client
-                        )
-                        yield _sse_chunk(chunk_id, model_label, content="\n\n---\n\n" + corrected)
-                        verdict = await run_verifier(prep_ctx.user_msg_stripped, corrected, client, prep_ctx.sources_text)
-                        log.info("stream correction pass: verdict=%s", verdict.get("pass"))
-                    except Exception as exc:
-                        log.warning("stream correction pass failed: %s", exc)
 
             # Footer chunk: verdict · token count · search info
             verdict_tag = "🖼 vision" if prep_ctx.has_image else render_verdict_tag(prep_ctx.verifier_enabled, verdict)
