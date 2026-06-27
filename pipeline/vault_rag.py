@@ -84,6 +84,27 @@ def _strip_frontmatter(content: str) -> str:
     return _FRONTMATTER_RE.sub("", content).lstrip("\n")
 
 
+# OpenWebUI serializes streamed reasoning_content as <details type="reasoning">…
+# </details> in saved chats; older vault notes captured that HTML. Strip it from
+# retrieved notes so it can't pollute the injected context or the citation title.
+_REASONING_RE = re.compile(
+    r'<details\b[^>]*\btype=(?:"|\')?reasoning\b.*?</details>',
+    re.DOTALL | re.IGNORECASE,
+)
+
+
+def _strip_reasoning(content: str) -> str:
+    return _REASONING_RE.sub("", content).strip()
+
+
+def _clean_title(title: str, fallback: str) -> str:
+    """Reject titles that are leftover HTML/markup (e.g. a `<details …>` tag)."""
+    t = title.strip()
+    if not t or t.startswith("<") or t.startswith("&lt;"):
+        return fallback
+    return t
+
+
 # --- Public Interface --------------------------------------------------------
 
 
@@ -114,7 +135,8 @@ def _format_snippets(payload: dict) -> list[str]:
         filename = meta.get("name", "") if isinstance(meta, dict) else ""
         fallback = filename or "Vault Note"
 
-        title = _parse_title(document, fallback)
+        document = _strip_reasoning(document)
+        title = _clean_title(_parse_title(document, fallback), fallback)
         body = _strip_frontmatter(document)
         snippets.append(f"[Vault: {title}]\n{body}")
 

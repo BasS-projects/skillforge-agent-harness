@@ -159,6 +159,36 @@ def test_vault_prepend_ordering_empty_web() -> None:
     assert sources_text == vault_text
 
 
+# ---- reasoning-HTML defense (old notes captured <details type=reasoning>) ---
+
+@pytest.mark.asyncio
+async def test_query_vault_strips_reasoning_and_garbled_title() -> None:
+    """A note whose body/title is leftover <details type=reasoning> HTML must not
+    surface as the citation title nor pollute the injected body."""
+    content = (
+        '<details type="reasoning" done="true" duration="11">\n'
+        "<summary>Thought</summary>\nlong chain of thought\n</details>\n"
+        "The real note content about LiteLLM."
+    )
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        return _json_resp({
+            "documents": [[content]],
+            "metadatas": [[{"name": "litellm-note.md"}]],
+        })
+
+    client = _client(_handler)
+    results = await vault_rag.query_vault(
+        client, "litellm", knowledge_id="kb-1", api_key="k"
+    )
+    assert len(results) == 1
+    assert "<details" not in results[0]
+    assert "reasoning" not in results[0].lower()
+    assert "The real note content about LiteLLM." in results[0]
+    # title falls back to the filename, not the HTML
+    assert results[0].startswith("[Vault: litellm-note.md]")
+
+
 # ---- resolve_vault_collection: per-user fail-closed seam --------------------
 
 
