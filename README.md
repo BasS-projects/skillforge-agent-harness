@@ -21,12 +21,13 @@ Optional Hermes-primary mode makes Hermes Agent the default model behind OpenWeb
 
 The optional service launcher is a static page with links to user-facing services.
 
-## Vision and Current Scope
+## Scope
 
-The broader SkillForge direction is a Jarvis-like personal AI sidecar that can
-turn repeated research workflows into human-reviewable skills while keeping
-current source evidence, RAG, graph knowledge, personal memory, and shareable
-skills separate.
+A self-hosted, chat-first research and knowledge stack. Current source evidence,
+retrieval, graph knowledge, and reviewable skills are kept as separate, inspectable
+layers. Everything runs on your own host — there is no shared backend, and each
+deployment stores its own chats, notes, and graph locally (see
+[Data and Storage](#data-and-storage)).
 
 Implemented now:
 
@@ -46,11 +47,38 @@ Implemented now:
 - **Personal context (SOUL.md)**: `prompts/SOUL.md` is injected into the system prompt as a "User Context (SOUL)" section. See [Personal Context](#personal-context-soulmd).
 - **Answer transparency footers**: each answer carries a status footer — verdict (`✅ verified` / `⚠️ unverified` / `🖼 vision`), token count, search status, a `📒 vault: …` citation when personal notes were used, and `🤖 ai-suggested skill` when an AI-origin skill is active.
 
-Planned, not yet implemented as the full vision:
+Not implemented yet:
 
+- **per-user data isolation** — the fail-closed routing seam exists (`resolve_vault_collection`, `VAULT_MULTI_USER`) but enforcement needs real OpenWebUI accounts + user-info forwarding; today the vault is a single shared collection (see `docs/skillforge-phases.md`)
+- **native GUI toggles** for pipeline features — the pinned OpenWebUI can't render them; the interim is chat commands (see `docs/future-ui-toggle.md`)
 - skill review queue UI, sanitized skill export, and team/public governance tiers
-- decay model for freshness (currently static TTL table by source type)
-- Hermes personal sidecar memory (Phase 6 in vision_plan)
+- freshness decay model (currently a static TTL table by source type)
+
+## Data and Storage
+
+All data is **local to your deployment** — nothing is sent to a shared backend.
+Each install creates its own stores on first `docker compose up`; you set your
+own `OBSIDIAN_VAULT_PATH` and keys in `.env`.
+
+| Data | Where it lives |
+|------|----------------|
+| Chat history + uploaded images | `openwebui-data` volume (OpenWebUI SQLite) |
+| Curated notes (your "second brain") | your Obsidian vault — `OBSIDIAN_VAULT_PATH` on the host |
+| Optional Knowledge collection | `openwebui-data` volume (when `OPENWEBUI_KNOWLEDGE_ID` is set) |
+| Knowledge graph (nodes/edges) | `skillforge-graph.db` in `km-exporter-state`; exported `graph.json` in `graph-data` |
+| Exporter state + audit manifest | `km-exporter-state` volume |
+
+Flow: OpenWebUI saves a chat → km-exporter (batch) reads persisted chats,
+extracts **text only**, writes typed Markdown notes to the vault, optionally
+uploads to Knowledge, and builds the graph. The pipeline itself is **stateless** —
+it only reads the vault for retrieval and forwards to the model.
+
+- **Images stay in OpenWebUI only.** The exporter reads text parts; image data is
+  never written to the vault, Knowledge, or the graph. Graph nodes are derived
+  from chat *text*, two hops removed (chat → note → entity/note node).
+- **Temporary Chats** are never persisted by OpenWebUI, so the exporter never
+  sees them — no notes, no graph, no skills (it still reads your vault during the
+  chat; the pipeline can't detect temp mode). See [docs/temp-chat.md](docs/temp-chat.md).
 
 ## Quick Start
 
