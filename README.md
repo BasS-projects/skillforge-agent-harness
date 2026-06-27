@@ -36,16 +36,16 @@ Implemented now:
 - deep-fetching search/RAG, pasted-link reading, source context, and verifier tags
 - Markdown/Obsidian export and optional OpenWebUI Knowledge upload
 - curated native skills and pipeline skill routing
-- **P0 — source ledger**: every search-grounded answer carries a `<!-- skillforge-ledger -->` block with per-source `url`, `source_type`, `checked_at`, `ttl_days`; km-exporter consumes it to write typed vault notes (`source/`, `decision/`, `claim/`, `comparison/`, `note/`) with freshness frontmatter
-- **P1 — vault RAG**: when `VAULT_KNOWLEDGE_ID` is set, the pipeline queries the OpenWebUI Knowledge collection alongside web search and injects fresh personal notes into context
-- **P2 — skill suggestion**: km-exporter detects qualifying sessions (score-weighted by note type) and drafts `SKILL.md` stubs to `skills-pending-review/` for human review
-- **P3 — knowledge graph**: SQLite + FTS5; entity extraction; wikilinks in vault note footers; `python -m km_exporter graph rebuild|query` CLI
-- **P4 — note privacy**: `KM_NOTE_PRIVACY=private` or `#private` tag in note body skips OpenWebUI Knowledge upload; vault writes always happen
-- **Image / vision**: multimodal messages (text + image) are forwarded to the assistant model; on image turns the pipeline skips text retrieval and the text-only verifier (footer shows `🖼 vision`). Needs a vision-capable model behind the `assistant` alias.
-- **Knowledge-graph viewer**: km-exporter exports the graph to `graph.json`; the portal serves an interactive force-directed viewer at `:3010/graph.html` (bipartite notes↔entities with a note↔note toggle). Open it from chat with `/graph`.
-- **Chat commands**: `/help` (lists commands), `/graph` (viewer link), `/learn off|on` (per-conversation skill-learning opt-out), `/compact` (summarise old turns). See [Chat Commands](#chat-commands).
-- **Personal context (SOUL.md)**: `prompts/SOUL.md` is injected into the system prompt as a "User Context (SOUL)" section. See [Personal Context](#personal-context-soulmd).
-- **Answer transparency footers**: each answer carries a status footer — verdict (`✅ verified` / `⚠️ unverified` / `🖼 vision`), token count, search status, a `📒 vault: …` citation when personal notes were used, and `🤖 ai-suggested skill` when an AI-origin skill is active.
+- source ledger: every search-grounded answer carries a `<!-- skillforge-ledger -->` block with per-source `url`, `source_type`, `checked_at`, `ttl_days`; km-exporter consumes it to write typed vault notes (`source/`, `decision/`, `claim/`, `comparison/`, `note/`) with freshness frontmatter
+- vault RAG: when `VAULT_KNOWLEDGE_ID` is set, the pipeline queries the OpenWebUI Knowledge collection alongside web search and injects fresh personal notes into context
+- skill suggestion: km-exporter detects qualifying sessions (score-weighted by note type) and drafts `SKILL.md` stubs to `skills-pending-review/` for human review
+- knowledge graph: SQLite + FTS5; entity extraction; wikilinks in vault note footers; `python -m km_exporter graph rebuild|query` CLI
+- note privacy: `KM_NOTE_PRIVACY=private` or `#private` tag in note body skips OpenWebUI Knowledge upload; vault writes always happen
+- Image / vision: multimodal messages (text + image) are forwarded to the assistant model; on image turns the pipeline skips text retrieval and the text-only verifier (footer shows `🖼 vision`). Needs a vision-capable model behind the `assistant` alias.
+- Knowledge-graph viewer: km-exporter exports the graph to `graph.json`; the portal serves an interactive force-directed viewer at `:3010/graph.html` (bipartite notes↔entities with a note↔note toggle). Open it from chat with `/graph`.
+- Chat commands: `/help` (lists commands), `/graph` (viewer link), `/learn off|on` (per-conversation skill-learning opt-out), `/compact` (summarise old turns). See [Chat Commands](#chat-commands).
+- Personal context (SOUL.md): `prompts/SOUL.md` is injected into the system prompt as a "User Context (SOUL)" section. See [Personal Context](#personal-context-soulmd).
+- Answer transparency footers: each answer carries a status footer — verdict (`✅ verified` / `⚠️ unverified` / `🖼 vision`), token count, search status, a `📒 vault: …` citation when personal notes were used, and `🤖 ai-suggested skill` when an AI-origin skill is active.
 
 Not implemented yet:
 
