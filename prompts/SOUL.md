@@ -12,5 +12,5 @@ Add content below it, then reload the pipeline: `docker compose restart pipeline
 Example:
   - I'm a backend engineer; prefer concise, code-first answers.
   - Default to Python and explain trade-offs, not just the happy path.
-  - Address me as "Bas".
+  - Address me as "Alex".
 -->
