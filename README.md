@@ -40,6 +40,11 @@ Implemented now:
 - **P2 — skill suggestion**: km-exporter detects qualifying sessions (score-weighted by note type) and drafts `SKILL.md` stubs to `skills-pending-review/` for human review
 - **P3 — knowledge graph**: SQLite + FTS5; entity extraction; wikilinks in vault note footers; `python -m km_exporter graph rebuild|query` CLI
 - **P4 — note privacy**: `KM_NOTE_PRIVACY=private` or `#private` tag in note body skips OpenWebUI Knowledge upload; vault writes always happen
+- **Image / vision**: multimodal messages (text + image) are forwarded to the assistant model; on image turns the pipeline skips text retrieval and the text-only verifier (footer shows `🖼 vision`). Needs a vision-capable model behind the `assistant` alias.
+- **Knowledge-graph viewer**: km-exporter exports the graph to `graph.json`; the portal serves an interactive force-directed viewer at `:3010/graph.html` (bipartite notes↔entities with a note↔note toggle). Open it from chat with `/graph`.
+- **Chat commands**: `/help` (lists commands), `/graph` (viewer link), `/learn off|on` (per-conversation skill-learning opt-out), `/compact` (summarise old turns). See [Chat Commands](#chat-commands).
+- **Personal context (SOUL.md)**: `prompts/SOUL.md` is injected into the system prompt as a "User Context (SOUL)" section. See [Personal Context](#personal-context-soulmd).
+- **Answer transparency footers**: each answer carries a status footer — verdict (`✅ verified` / `⚠️ unverified` / `🖼 vision`), token count, search status, a `📒 vault: …` citation when personal notes were used, and `🤖 ai-suggested skill` when an AI-origin skill is active.
 
 Planned, not yet implemented as the full vision:
 
@@ -301,7 +306,7 @@ The `openwebui/seed.sh` startup script:
 
 1. Seeds the admin user and API key.
 2. Removes legacy pipeline pipe functions from the `function` table so they do not appear as extra models.
-3. Re-inserts the 10 native skill rows from `prompts/skills/*.md`.
+3. Re-inserts the 8 native skill rows from `prompts/skills/*.md`.
 
 To remove legacy pipe functions manually:
 
@@ -314,6 +319,42 @@ To re-seed native skills manually:
 ```bash
 docker compose exec openwebui python /app/seed_skills.py
 ```
+
+## Chat Commands
+
+Type these as a chat message; the pipeline answers them directly (no LLM call):
+
+| Command | Effect |
+|---------|--------|
+| `/help` (or `/`) | List available commands. |
+| `/graph` | Link to the knowledge-graph viewer (`:3010/graph.html`) with live node/edge counts. |
+| `/learn off` | Opt **this conversation** out of skill-learning. km-exporter skips it when drafting skills (note extraction is unaffected). |
+| `/learn on` | Marker for clarity; the opt-out is per-chat — start a fresh chat for a clean slate. |
+| `/compact` | Summarise older turns to free up context. |
+
+These are the visible substitute for GUI toggles, which the pinned OpenWebUI image can't render for custom features — see [docs/future-ui-toggle.md](docs/future-ui-toggle.md).
+
+For a conversation that should leave **no trace at all** (no notes, no vault, no skills), use OpenWebUI's **Temporary Chat** — it's never persisted, so the exporter never sees it. See [docs/temp-chat.md](docs/temp-chat.md).
+
+## Personal Context (SOUL.md)
+
+`prompts/SOUL.md` holds durable personal context (who you are, preferences, standing instructions). When non-empty, the pipeline injects it into the system prompt as a `## User Context (SOUL)` section, after the base persona and active skill. It ships as an inert template (a comment block = no injection). Edit it, then reload the pipeline:
+
+```bash
+docker compose restart pipeline
+```
+
+SOUL is global to the stack today; per-user SOUL is deferred (it needs per-user identity, the same blocker as per-user vault isolation — see `docs/skillforge-phases.md`).
+
+## Knowledge Graph Viewer
+
+km-exporter writes the entity/note graph to `graph.json` (shared `graph-data` volume); the portal serves an interactive force-directed viewer:
+
+```text
+http://localhost:3010/graph.html
+```
+
+It renders notes + entities (bipartite) with a toggle to collapse to note↔note, color-by-type legend, and name highlight. Refreshes on each export run (or `python -m km_exporter graph rebuild`). Open it from chat with `/graph`.
 
 ## Web Search Policy
 
@@ -421,7 +462,7 @@ for path in ["/api/v1/functions/", "/api/v1/skills/", "/api/models"]:
 PY
 ```
 
-Expected shape: `/api/v1/functions/` is `0`, `/api/v1/skills/` is `10`, and `/api/models` includes `assistant` plus any manually created admin models.
+Expected shape: `/api/v1/functions/` is `0`, `/api/v1/skills/` is `8`, and `/api/models` includes `assistant` plus any manually created admin models.
 
 Hermes API, when using Hermes-primary mode:
 

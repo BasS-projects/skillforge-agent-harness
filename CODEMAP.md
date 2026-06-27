@@ -1,6 +1,6 @@
 # SkillForge Agent Harness CODEMAP
 
-This map reflects the current implemented state: `skillforge-chat-harness` milestone plus SkillForge phases P0–P4 (typed notes, vault RAG, skill suggestion, knowledge graph, privacy).
+This map reflects the current implemented state: `skillforge-chat-harness` milestone, SkillForge phases P0–P4 (typed notes, vault RAG, skill suggestion, knowledge graph, privacy), plus image/vision passthrough, the portal knowledge-graph viewer, slash commands (`/help`, `/graph`, `/learn`), SOUL.md personal context, and answer transparency footers.
 
 ## Runtime Flow
 
@@ -46,9 +46,9 @@ km-exporter (scheduled) -> OpenWebUI export API
 
 | Path | Purpose |
 |------|---------|
-| `pipeline/app.py` | FastAPI OpenAI-compatible service. Handles auth, link reading, skill selection, search/RAG, vault RAG, source ledger emission, verifier tags, token estimates, compaction, and Hermes forwarding. |
+| `pipeline/app.py` | FastAPI OpenAI-compatible service. Handles auth, slash commands (`/help`, `/graph`, `/learn`, `/compact`), link reading, skill selection, search/RAG, vault RAG, multimodal/vision passthrough (skips retrieval + verifier on image turns), SOUL.md injection, source ledger, verifier + transparency footers (verdict, `📒 vault:` citation, `🤖 ai-suggested skill`), token estimates, compaction, and Hermes forwarding. |
 | `pipeline/search_rag.py` | Pipeline-owned search: SearXNG query, bounded cache, de-duplication, heuristic pre-rank, deep-fetch, optional reranking. `should_search()` triggers on freshness keywords or research skills. `SOURCE_TTL_DAYS` table used for ledger. |
-| `pipeline/vault_rag.py` | Queries an OpenWebUI Knowledge collection for personal vault notes. `VAULT_RAG_ENABLED = bool(VAULT_KNOWLEDGE_ID)`. Skips stale notes (`status: stale` in frontmatter). Returns formatted `[Vault: {title}]` snippets. |
+| `pipeline/vault_rag.py` | Queries an OpenWebUI Knowledge collection (`POST /api/v1/retrieval/query/collection`) for personal vault notes. `resolve_vault_collection(payload)` is the fail-closed per-user routing seam (`VAULT_MULTI_USER`); single-user returns the shared `VAULT_KNOWLEDGE_ID`. Skips stale notes (`status: stale`). Returns `[Vault: {title}]` snippets. |
 | `pipeline/link_reader.py` | Fetches URLs found in user messages with bounded timeouts/bytes. |
 | `pipeline/Dockerfile` | Builds the pipeline service image with `uvicorn`. |
 | `pipeline/requirements.txt` | Runtime Python dependencies for the pipeline. |
@@ -67,6 +67,7 @@ Native skill injected prompts are stripped before the LiteLLM call; the canonica
 |------|---------|
 | `prompts/assistant-system.md` | Base assistant system prompt. |
 | `prompts/verifier.md` | Verifier prompt used after assistant responses and for compaction summaries. |
+| `prompts/SOUL.md` | Optional personal context, injected as a `## User Context (SOUL)` system-prompt section when non-empty. Ships inert (comment-only). Loaded at startup; `docker compose restart pipeline` to apply edits. |
 | `prompts/skills/*.md` | Canonical skill prompt packs. These are the source of truth for native OpenWebUI skill seeding and pipeline composition. |
 
 Current skill ids and OpenWebUI origin tags:
@@ -126,7 +127,7 @@ Expected model surface in Hermes-primary mode:
 models: hermes-agent and assistant
 default model: hermes-agent
 function rows: 0
-skill rows: 10
+skill rows: 8
 ```
 
 ## Portal
@@ -135,8 +136,11 @@ skill rows: 10
 |------|---------|
 | `portal/index.html` | Static launcher shell. |
 | `portal/app.js` | Loads `portal/services.json`, resolves `{host}`, renders service cards. |
-| `portal/services.json` | User-facing links for OpenWebUI and SearXNG. |
+| `portal/services.json` | User-facing links for OpenWebUI, SearXNG, and the Knowledge Graph viewer. |
 | `portal/styles.css` | Static launcher styling. |
+| `portal/graph.html` + `portal/graph.js` | Interactive force-directed knowledge-graph viewer. Fetches `./graph/graph.json`; bipartite (notes+entities) with a note↔note toggle, legend, name highlight. |
+| `portal/vendor/force-graph.min.js` | Vendored force-graph library (offline, no CDN). |
+| `portal/graph/` | Mount point for the `graph-data` volume where km-exporter writes `graph.json` (served at `/graph/graph.json`). |
 
 ## Reranker
 
@@ -150,12 +154,12 @@ skill rows: 10
 | Path | Purpose |
 |------|---------|
 | `km-exporter/km_exporter/config.py` | Reads all exporter settings from env. See env vars table in `CLAUDE.md` for full list. |
-| `km-exporter/km_exporter/runner.py` | Main loop: export chats → extract → write notes → upload (privacy-filtered) → graph upsert → skill suggestion. |
-| `km-exporter/km_exporter/extractor.py` | Extracts typed `NoteCandidate` objects. Parses `<!-- skillforge-ledger -->` blocks for `source_type`/`checked_at`/`ttl_days`. Detects `#private` tag (case-insensitive). |
-| `km-exporter/km_exporter/writer.py` | Writes typed vault notes to `<type>/` subfolders. Computes `expires_at`/`status` freshness frontmatter. Appends `## Related` wikilinks from entity extraction. Graph upsert is best-effort (wrapped in try/except, never blocks write). |
+| `km-exporter/km_exporter/runner.py` | Main loop: export chats → extract → write notes → upload (privacy-filtered) → graph upsert → write `graph.json` for the viewer → skill suggestion (skipping `/learn off` chats). |
+| `km-exporter/km_exporter/extractor.py` | Extracts typed `NoteCandidate` objects (with `source_user_id`). Parses `<!-- skillforge-ledger -->` blocks; `strip_reasoning_blocks()` removes OpenWebUI `<details type="reasoning">` HTML. Detects `#private` tag and `nolearn_chat_ids()` (chats containing `/learn off`). |
+| `km-exporter/km_exporter/writer.py` | Writes typed vault notes to `<type>/` subfolders. Computes `expires_at`/`status` freshness frontmatter (fail-closed on bad `checked_at`); emits `source_user_id` when set. Appends `## Related` wikilinks. Graph upsert is best-effort. |
 | `km-exporter/km_exporter/entities.py` | Regex + lexicon-based entity extraction. Returns `Entity(slug, name, kind)` list. Tech lexicon covers `ollama`, `litellm`, `searxng`, `openwebui`, etc. ALLCAPS tokens before TitleCase in priority order. |
-| `km-exporter/km_exporter/graph.py` | SQLite + FTS5 knowledge graph. `GraphStore.upsert_note()` → entities + notes + relations tables + FTS index. `search()`, `notes_for_entity()`, `stale_claims()`. `rebuild_from_manifest()` for full index rebuild. |
-| `km-exporter/km_exporter/suggester.py` | Detects qualifying sessions for skill drafting. Score weights: decision=2, source=2, claim=2, comparison=1, note=0. Writes `skills-pending-review/<chat-id>.md` with `skillforge-skill-candidate` frontmatter marker. |
+| `km-exporter/km_exporter/graph.py` | SQLite + FTS5 knowledge graph. `GraphStore.upsert_note()` → entities + notes + relations + FTS. `search()`, `notes_for_entity()`, `stale_claims()`. `export_graph()` + `dump_json()`/`write_graph_json()` write `graph.json` for the portal viewer. `rebuild_from_manifest()` rebuilds + re-cleans historical reasoning HTML. |
+| `km-exporter/km_exporter/suggester.py` | Detects qualifying sessions for skill drafting. Score weights: decision=2, source=2, claim=2, comparison=1, note=0. Skips `opted_out` chats (from `/learn off`). Writes `skills-pending-review/<chat-id>.md` with `skillforge-skill-candidate` marker. |
 | `km-exporter/km_exporter/openwebui.py` | OpenWebUI API client for chat export, file upload, and Knowledge attachment. |
 | `km-exporter/km_exporter/__main__.py` | CLI entrypoint. `python -m km_exporter` runs the export loop. `python -m km_exporter graph rebuild\|query <terms>` operates the graph. |
 | `km-exporter/tests/` | Exporter tests and fixtures. |
@@ -201,11 +205,21 @@ docker compose exec km-exporter python -m km_exporter graph rebuild
 docker compose exec km-exporter python -m km_exporter graph query "LiteLLM"
 ```
 
+Graph viewer + slash commands smoke check:
+
+```bash
+# graph.json served by the portal (written by km-exporter to the graph-data volume)
+curl -fsS http://localhost:3010/graph/graph.json | head -c 80
+# slash command (canned, no LLM): expects a command list
+curl -s http://localhost:4000/v1/chat/completions -H "Authorization: Bearer $LITELLM_MASTER_KEY" \
+  -H 'Content-Type: application/json' -d '{"model":"assistant","messages":[{"role":"user","content":"/help"}]}'
+```
+
 OpenWebUI expected DB/API surface:
 
 ```text
 function rows: 0
-skill rows: 10
+skill rows: 8
 models: assistant plus any manually created admin models
 ```
 
